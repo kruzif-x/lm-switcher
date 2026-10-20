@@ -5,6 +5,17 @@ All notable changes to LM Switcher are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.15b] - unreleased
+
+**Splash servers started outside the app are visible in the menu again (ps-parse fix).**
+
+### Fixed
+- The 3 s `ps` reconciler matched Splash servers with `(/.+?Splash/models/[^ ]+?)/target`, which anchored on the FIRST `/` of the full argv and swallowed the interpreter path (`…/Splash-M1/<ver>/python/bin/python3 -u …/server/server.py`). The extracted "model dir" never matched a discovered model id, so a launchd- or CLI-loaded Splash model served on its port while the menu showed it stopped (reproduced on Nova: 1.8 GB resident and invisible). The model dir is now resolved from the known Splash root (`splashModelDir`, else `~/Library/Application Support/Splash/models`), taking the first space-delimited token after it and stripping the trailing `/target`.
+- Same fix in `mcp/StateReader.swift` so the MCP scan and the app agree.
+
+### Note
+- Local/build-channel bump only: deployed to Sirius + Nova ad hoc. No notarized DMG cut for this version yet.
+
 ## [0.9.14b] - 2026-10-09
 
 **oMLX rows track true per-model residency — loading one model no longer marks its siblings loaded.**
