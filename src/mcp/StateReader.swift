@@ -451,8 +451,20 @@ func readRunning(models: [DiscoveredModel]) -> [RunningModel] {
             // no port) — one pid per server. The model DIR is the positional
             // `<…>/Splash/models/<org>/<repo>`; map it to a discovered entry.
             if args.contains("Splash-M1/") && args.contains("server.py") {
-                guard let dir = firstMatch(#"(/.+?Splash/models/[^ ]+?)/target"#, in: args),
-                      let model = byPath[dir] else { continue }
+                // Root-anchored on purpose — same fix as
+                // ServerManager.collectExternalStatesFromPS: the old lazy
+                // regex `(/.+?Splash/models/[^ ]+?)/target` anchored on the
+                // first "/" of the argv and swallowed the interpreter path,
+                // so the Splash server never mapped to a model.
+                let splashRoot = Prefs.path("splashModelDir",
+                    default: NSHomeDirectory() + "/Library/Application Support/Splash/models")
+                var splashDir: String?
+                if let rr = args.range(of: splashRoot + "/") {
+                    var comp = String(args[rr.upperBound...].prefix(while: { $0 != " " }))
+                    if comp.hasSuffix("/target") { comp.removeLast("/target".count) }
+                    if !comp.isEmpty { splashDir = splashRoot + "/" + comp }
+                }
+                guard let dir = splashDir, let model = byPath[dir] else { continue }
                 seenPids.insert(pid)
                 let port = firstMatch(#"--port (\d+)"#, in: args).flatMap(Int.init) ?? 0
                 out.append(RunningModel(hash: model.hash, pid: pid, port: port, model: model,

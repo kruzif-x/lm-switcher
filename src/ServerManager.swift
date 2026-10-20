@@ -3211,11 +3211,22 @@ class ServerManager {
                 if let pm = s.range(of: #"--port (\d+)"#, options: .regularExpression) {
                     port = Int(String(s[pm].split(separator: " ").last ?? "")) ?? port
                 }
+                // Resolve the model dir from the KNOWN Splash root, not a
+                // lazy regex. `(/.+?Splash/models/[^ ]+?)/target` anchors on
+                // the FIRST "/" of the whole argv, so group 1 swallowed
+                // `…/Splash-M1/<ver>/python/bin/python3 -u …/server.py ` and
+                // the id never matched a discovered entry — the row stayed
+                // "stopped" while :8081 was serving (bug hit 2026-10-20).
+                // UserDefaults, not `settings`: this runs off-main.
+                let rootOverride = UserDefaults.standard.string(forKey: "splashModelDir") ?? ""
+                let splashRoot = rootOverride.isEmpty
+                    ? NSHomeDirectory() + "/Library/Application Support/Splash/models"
+                    : rootOverride
                 var splashDir: String?
-                if let re = try? NSRegularExpression(pattern: #"(/.+?Splash/models/[^ ]+?)/target"#),
-                   let m = re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
-                   m.numberOfRanges >= 2, let r = Range(m.range(at: 1), in: s) {
-                    splashDir = String(s[r])
+                if let rr = s.range(of: splashRoot + "/") {
+                    var comp = String(s[rr.upperBound...].prefix(while: { $0 != " " }))
+                    if comp.hasSuffix("/target") { comp.removeLast("/target".count) }
+                    if !comp.isEmpty { splashDir = splashRoot + "/" + comp }
                 }
                 guard let modelDir = splashDir,
                       models.contains(where: { $0.id == modelDir }) else { continue }
