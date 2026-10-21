@@ -133,17 +133,18 @@ enum FootprintEstimator {
         }
         if model.backend == "Splash" {
             // Splash package (engine-format weights): the resident model is
-            // the target/ layer bins plus the DFlash2 draft/ drafter. Bins
-            // are symlinks into the HF blobs store (dirs too) — resolve
-            // before stat so the REAL size counts. The package carries no
-            // KV geometry (execution params only), so estimates remain
-            // file_size_only and the MCP swap guard keeps failing closed;
-            // the weight number itself is exact.
+            // the target/ layer weights plus the DFlash2 draft/ drafter.
+            // 1.0.x packs ship `.bin` layer files; 1.3.x resolves upstream
+            // MLX/GGUF models into safetensors. Both are symlinks into the HF
+            // blobs store — resolve before stat so the REAL size counts. The
+            // package carries no KV geometry (execution params only), so
+            // estimates remain file_size_only and the MCP swap guard keeps
+            // failing closed; the weight number itself is exact.
             var total: UInt64 = 0
             for sub in ["target", "draft"] {
                 let dir = model.path + "/" + sub
                 guard let bins = try? fm.contentsOfDirectory(atPath: dir) else { continue }
-                for b in bins where b.hasSuffix(".bin") {
+                for b in bins where b.hasSuffix(".bin") || b.hasSuffix(".safetensors") {
                     let full = URL(fileURLWithPath: dir + "/" + b).resolvingSymlinksInPath().path
                     if let a = try? fm.attributesOfItem(atPath: full),
                        (a[.type] as? FileAttributeType) == .typeRegular {

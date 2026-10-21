@@ -5,6 +5,12 @@ All notable changes to LM Switcher are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.16b] - 2026-10-21
+
+### Fixed
+- Splash backend: discover 1.3.x resolved upstream models (`model.json` + `target/`) — the 1.0.x-only `manifest.json` marker hid every model after the engine move to mlx-community 4-bit repos; same fix in the MCP StateReader.
+- Splash footprint: count `target/*.safetensors` and `draft/*.safetensors`, not just `.bin` (1.3.x layout), so file_size_only estimates are non-zero again.
+
 ## [0.9.15b] - unreleased
 
 **Splash servers started outside the app are visible in the menu again (ps-parse fix).**

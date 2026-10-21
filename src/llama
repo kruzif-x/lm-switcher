@@ -398,14 +398,15 @@ list_all_models() {
     # install root (<org>/<repo>, depth <= 2). Installed entries are
     # symlinks into the shared HF cache — `find -type d` misses them (find
     # does not follow a symlink argument), so glob instead: `*/` matches
-    # symlinks-to-dirs. Package marker: manifest.json + target/. The root
+    # symlinks-to-dirs. Package markers: 1.0.x = manifest.json, 1.3.x
+    # resolved upstream model = model.json; both carry target/. The root
     # lives outside MODELS_DIR, so no exclusion is needed anywhere.
     if [[ -d "$SPLASH_MODEL_DIR" ]]; then
         shopt -s nullglob
         local _orgd _repod
         for _orgd in "$SPLASH_MODEL_DIR"/*/; do
             for _repod in "$_orgd"*/; do
-                if [[ -f "$_repod/manifest.json" && -d "$_repod/target" ]]; then
+                if [[ ( -f "$_repod/manifest.json" || -f "$_repod/model.json" ) && -d "$_repod/target" ]]; then
                     echo "splash|${_repod%/}|$(basename "$_repod")"
                 fi
             done
@@ -998,6 +999,14 @@ load_model() {
         _sl_repo="${path#$SPLASH_MODEL_DIR/}"
         if [[ "$_sl_repo" == "$path" ]]; then _sl_repo=$(basename "$path"); fi
         args=("serve" "--model" "$_sl_repo" "--port" "$port")
+        # Per-model extra args (the app's "Extra args" override, e.g.
+        # `--state-format bf16` — the 1.3.x fp32 state default costs 4-17%
+        # decode on M1/M2). Mirrors the app's pm("extraArgs").
+        local _sl_extra; _sl_extra=$(pm extraArgs "")
+        if [[ -n "$_sl_extra" ]]; then
+            read -ra _sl_extra_args <<< "$_sl_extra"
+            args+=("${_sl_extra_args[@]}")
+        fi
     fi
 
     # Append any user-provided extra args (split on whitespace).

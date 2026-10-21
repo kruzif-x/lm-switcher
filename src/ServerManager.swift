@@ -1483,7 +1483,11 @@ class ServerManager {
             guard fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else { continue }
             let isLink = (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true
             let names = ((try? fm.contentsOfDirectory(atPath: url.path)) ?? []).map { $0.lowercased() }
-            if names.contains("manifest.json"), names.contains("target") {
+            // 1.0.x engine packages carry `manifest.json`; 1.3.x resolves upstream
+            // MLX/GGUF models into `.resolved/<sha>` dirs described by `model.json`.
+            // Both layouts serve from `<org>/<repo>` and expose `target/` + `draft/`.
+            if (names.contains("manifest.json") || names.contains("model.json")),
+               names.contains("target") {
                 entries.append(ModelEntry(
                     id: url.path,
                     name: url.lastPathComponent,
@@ -2063,7 +2067,7 @@ class ServerManager {
             case .mtplx: installHint = "pip install mtplx — install in ~/AI/envs/omlx-env with: source ~/AI/envs/omlx-env/bin/activate && pip install mtplx"
             case .ds4: installHint = "build the DwarfStar engine: git clone -b qwen3.8-flash-next https://github.com/ivanfioravanti/ds4-metal && make -j8 (ds4-server lands at the repo root)"
             case .mlxserve: installHint = "brew install mlx-serve (tap: ddalcu/mlx-serve) — or stage a release tarball from github.com/ddalcu/mlx-serve/releases"
-            case .splash: installHint = "install the M1/M2 fork: download install-m1.sh from github.com/paperniuk/splash releases (release 1.0.2-m1.1) and run it — installs splash-m1 to /opt/homebrew/bin"
+            case .splash: installHint = "install the M1/M2 fork: download install-m1.sh from github.com/paperniuk/splash releases (release 1.3.2-m1.2) and run it — installs splash-m1 to /opt/homebrew/bin; on 1.3.x serve upstream models (mlx-community/Qwen3.8-27B-4bit) — the old -Splash packs no longer load"
             case .sushi: installHint = "brew install beamivalice/tap/sushi — or stage the release tarball from github.com/beamivalice/sushi/releases"
             }
             var s = modelStates[model.id] ?? ModelState()

@@ -244,8 +244,10 @@ func discoverModels() -> [DiscoveredModel] {
                 if let files = try? fm.contentsOfDirectory(atPath: dir) {
                     let names = files.map { $0.lowercased() }
                     // A Splash package is the engine's own layout:
-                    // manifest.json + target/ (layer bins).
-                    if names.contains("manifest.json"), names.contains("target") {
+                    // manifest.json (1.0.x pack) or model.json (1.3.x resolved
+                    // upstream MLX/GGUF model) + target/ (layer weights).
+                    if (names.contains("manifest.json") || names.contains("model.json")),
+                       names.contains("target") {
                         out.append(DiscoveredModel(backend: "Splash", path: dir,
                                                    name: (dir as NSString).lastPathComponent))
                     }
