@@ -184,6 +184,22 @@ SUSHI_PORT="${SUSHI_PORT:-12345}"
 SUSHI_MODEL_DIR="${SUSHI_MODEL_DIR:-$(defaults read local.llama-menubar sushiModelDir 2>/dev/null)}"
 SUSHI_MODEL_DIR="${SUSHI_MODEL_DIR:-$HOME/.sushi/models}"
 
+# Strata (Niko1221/Strata) — ONE server process per run config
+# (`strata-<model>.json`): the config names the pack, the engine binary and
+# the decode flags, and the server loads that model at STARTUP. `unload`
+# frees the model but keeps the process (POST /v1/unload); it reloads on
+# the next request (`auto_load`). Runs from the checkout's own venv. Port
+# precedence mirrors the app: env var, saved setting, 13000 (Strata's own
+# 8080 default collides with llama.cpp).
+STRATA_ENGINE_DIR="${STRATA_ENGINE_DIR:-$(defaults read local.llama-menubar strataEngineDir 2>/dev/null)}"
+STRATA_ENGINE_DIR="${STRATA_ENGINE_DIR:-$HOME/Projects/Strata}"
+STRATA_CONFIG_DIR="${STRATA_CONFIG_DIR:-$(defaults read local.llama-menubar strataConfigDir 2>/dev/null)}"
+STRATA_CONFIG_DIR="${STRATA_CONFIG_DIR:-$STRATA_ENGINE_DIR}"
+STRATA_PORT="${STRATA_PORT:-$(defaults read local.llama-menubar strataPort 2>/dev/null)}"
+STRATA_PORT="${STRATA_PORT:-13000}"
+STRATA_PY="$STRATA_ENGINE_DIR/.venv/bin/python"
+STRATA_SERVER_PY="$STRATA_ENGINE_DIR/serve/server.py"
+
 # B1 fix: restrictive umask. PID files and server logs (which capture
 # stdout/stderr — model paths, sometimes verbose content) must be
 # owner-only. The default umask (022) leaves them world-readable (644),
@@ -392,6 +408,18 @@ list_all_models() {
                 echo "sushi|$d|$(basename "$d")"
             fi
         done < <(find "$SUSHI_MODEL_DIR" -maxdepth 2 -type d 2>/dev/null)
+    fi
+
+    # Strata (Niko1221/Strata): one run config = one model, each its own
+    # server process. The label is the config's own model_name.
+    if [[ -d "$STRATA_CONFIG_DIR" ]]; then
+        while IFS= read -r f; do
+            [[ -n "$f" ]] || continue
+            local _st_n
+            _st_n=$(sed -n 's/.*"model_name": *"\([^"]*\)".*/\1/p' "$f" 2>/dev/null | head -1)
+            [[ -n "$_st_n" ]] || _st_n=$(basename "$f" .json)
+            echo "strata|$f|$_st_n"
+        done < <(find "$STRATA_CONFIG_DIR" -maxdepth 1 -name 'strata-*.json' 2>/dev/null)
     fi
 
     # Splash (paperniuk/splash M1/M2 fork): packages under the engine's own
@@ -704,6 +732,20 @@ load_model() {
         return 1
     fi
 
+    # Strata: the server loads its model at startup, so a running server on
+    # the port is adopted and asked to load (POST /v1/load answers once the
+    # model is resident) instead of spawning a second copy.
+    if [[ "$type" == "strata" ]] && nc -z 127.0.0.1 "$STRATA_PORT" 2>/dev/null; then
+        if curl -sf -m 600 -X POST "http://127.0.0.1:$STRATA_PORT/v1/load" \
+             -H 'Content-Type: application/json' \
+             -d "{\"model\":\"$name\"}" >/dev/null 2>&1; then
+            echo "✓ [$type] $name loaded on port $STRATA_PORT (adopted running Strata server; model resident)"
+            return 0
+        fi
+        echo "✗ [$type] $name: Strata on :$STRATA_PORT refused the load (see the run config's log)" >&2
+        return 1
+    fi
+
     # If the same model is already running on some port, no-op.
     if is_loaded "$id_hash" "$path"; then
         echo "● [$type] $name already loaded on port $(get_port_for "$id_hash" "$path")"
@@ -722,6 +764,9 @@ load_model() {
         port=$MLX_SERVE_PORT
     elif [[ "$type" == "sushi" ]]; then
         port=$SUSHI_PORT
+    elif [[ "$type" == "strata" ]]; then
+        port=$(per_model_port "$id_hash")
+        [[ "$port" -le 0 ]] && port=$STRATA_PORT
     elif [[ "$type" == "mtplx" ]]; then
         port=$(per_model_port "$id_hash")
         [[ "$port" -le 0 ]] && port=$MTPLX_PORT
@@ -954,6 +999,11 @@ load_model() {
         args=("serve" "--host" "127.0.0.1" "--port" "$port" "--model-dir" "$SUSHI_MODEL_DIR" \
               "--ctx-size" "131072" "--max-resident-mem" "0" "--skip-mem-preflight" \
               "--log-file" "$HOME/.sushi/logs/serve.log")
+    elif [[ "$type" == "strata" ]]; then
+        # Strata: one server per run config; the server loads that model at
+        # startup (that IS the load). Its own venv runs serve/server.py.
+        executable="$STRATA_PY"
+        args=("$STRATA_SERVER_PY" "--engine" "strata" "--config" "$path" "--port" "$port")
     elif [[ "$type" == "mtplx" ]]; then
         # MTPLX: one server per model with native MTP spec-decode.
         # Binds 127.0.0.1 by default (no --host needed).
@@ -1120,6 +1170,20 @@ load_model() {
             else
                 echo "  ✗ sushi refused to load the model (see ~/.sushi/logs/serve.log)" >&2
             fi
+        fi
+        # Strata: the port binds before the model is in memory; wait for
+        # /v1/models to report loaded (warm ~10 s, cold ~40 s).
+        if [[ "$type" == "strata" ]]; then
+            local _st_wait=0
+            while (( _st_wait < 120 )); do
+                if curl -sf -m 3 "http://127.0.0.1:$port/v1/models" 2>/dev/null \
+                    | tr -d ' \n' | grep -q '"value":"loaded"'; then
+                    echo "  ✓ model resident (Strata)"
+                    break
+                fi
+                sleep 2
+                _st_wait=$(( _st_wait + 2 ))
+            done
         fi
         # oMLX: a freshly spawned shared server is only "available" — make
         # THIS model resident so the load actually happened (the server
@@ -1366,6 +1430,25 @@ cmd_status() {
             done <<< "$sh_ids"
         fi
     fi
+    # Strata: one process per run config; the process answers /v1/models
+    # even while the model is unloaded, so report the MODEL's state.
+    if nc -z 127.0.0.1 "$STRATA_PORT" 2>/dev/null; then
+        local st_pid st_cfg st_state st_name
+        st_pid=$(pgrep -f "serve/server.py.*--port $STRATA_PORT" | head -1)
+        st_cfg=""
+        [[ -n "$st_pid" ]] && st_cfg=$(ps -o command= -p "$st_pid" 2>/dev/null | sed -n 's/.*--config \([^ ]*\).*/\1/p')
+        st_state=$(curl -sf -m 4 "http://127.0.0.1:$STRATA_PORT/v1/models" 2>/dev/null \
+            | tr -d ' \n' | grep -o '"value":"[a-z]*"' | head -1 | cut -d'"' -f4)
+        if [[ "$st_state" == "loaded" ]]; then
+            st_name=""
+            if [[ -n "$st_cfg" && -f "$st_cfg" ]]; then
+                st_name=$(sed -n 's/.*"model_name": *"\([^"]*\)".*/\1/p' "$st_cfg" | head -1)
+            fi
+            [[ -n "$st_name" ]] || st_name=$(basename "${st_cfg%.json}")
+            echo "● ${st_name}  :$STRATA_PORT  (PID ${st_pid:-?}, Strata)"
+            any=1
+        fi
+    fi
     # oMLX: the shared server serves its whole root lazily (and renames
     # itself to `omlx-server`), so report what it actually has RESIDENT
     # — GET /v1/models/status. The
@@ -1506,6 +1589,17 @@ cmd_unload() {
                     echo "✓ $name unloaded (shared sushi server on :$SUSHI_PORT stays up)"
                 else
                     echo "○ $name is not currently resident on the sushi server (nothing to free)"
+                fi
+            elif [[ "$type" == "strata" ]] && nc -z 127.0.0.1 "$STRATA_PORT" 2>/dev/null; then
+                # Strata: free the MODEL, keep the process (it reloads on
+                # the next request). Stop the server itself with:
+                # pkill -f 'serve/server.py'
+                if curl -sf -m 60 -X POST "http://127.0.0.1:$STRATA_PORT/v1/unload" \
+                     -H 'Content-Type: application/json' \
+                     -d "{\"model\":\"$name\"}" >/dev/null 2>&1; then
+                    echo "✓ $name unloaded (Strata server on :$STRATA_PORT stays up; the next request reloads it)"
+                else
+                    echo "○ $name is not currently resident on the Strata server (nothing to free)"
                 fi
             elif [[ "$type" == "splash" && ! -f "$pf" ]]; then
                 # Splash: one server per model. No pidfile means the APP

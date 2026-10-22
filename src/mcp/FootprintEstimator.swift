@@ -131,6 +131,19 @@ enum FootprintEstimator {
         if model.backend == "GGUF" || model.backend == "DS4" {
             return ((try? fm.attributesOfItem(atPath: model.path))?[.size] as? UInt64) ?? 0
         }
+        if model.backend == "Strata" {
+            // Strata's "model" is a run config (strata-<model>.json). The
+            // resident weights are the pack named after --native in its
+            // args; the n-gram shard (--ple-gguf) stays on the SSD and is
+            // deliberately not counted, mirroring the engine's own bill.
+            if let d = fm.contents(atPath: model.path),
+               let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+               let args = o["args"] as? [String],
+               let i = args.firstIndex(of: "--native"), i + 1 < args.count {
+                return ((try? fm.attributesOfItem(atPath: args[i + 1]))?[.size] as? UInt64) ?? 0
+            }
+            return 0
+        }
         if model.backend == "Splash" {
             // Splash package (engine-format weights): the resident model is
             // the target/ layer weights plus the DFlash2 draft/ drafter.

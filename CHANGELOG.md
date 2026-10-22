@@ -5,6 +5,23 @@ All notable changes to LM Switcher are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.17b] - 2026-10-22
+
+### Added
+- **Strata backend** (Niko1221/Strata — its own Metal engine for Qwen3.8-Flash-Next GGUF packs on Apple
+  Silicon). ONE server process per run config (`strata-<model>.json`): the config names the pack, the engine
+  binary and the decode flags, and the server loads that model at startup. Model-level free/reload follows
+  Strata's own API — `POST /v1/unload` frees the model and keeps the process, `POST /v1/load` (or the next
+  request, `auto_load`) brings it back. Runs from the checkout's venv (`<engine>/.venv/bin/python
+  serve/server.py --engine strata --config <cfg> --port N`), default port **13000** (Strata's own 8080
+  collides with llama.cpp). Settings → Backends gains three fields: engine dir, config dir, port.
+- Same backend in all three surfaces: app (spawn/adopt, ps reconciler keyed on `--config`, residency from
+  `/v1/models` `status.value`), `llama` CLI (`list`/`load`/`status`/`unload`), and the MCP StateReader —
+  MCP load/unload reach it through the CLI, as for every other engine.
+
+### Fixed
+- README banner was still on v0.9.15b after the 0.9.16b release (both banner and "Current:" line).
+
 ## [0.9.16b] - 2026-10-21
 
 ### Fixed

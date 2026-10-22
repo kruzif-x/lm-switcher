@@ -117,6 +117,12 @@ class ServerManager {
     private var sushiPendingUnload: Set<String> = []
     private var sushiResidencyKnown = false
 
+    /// Strata: ONE server per run config, so the epoch/pending-unload pair
+    /// guards a single row rather than a shared store. Kept separate from
+    /// sushi's on purpose — the two backends share no process.
+    private var strataLoadEpoch: [String: Int] = [:]
+    private var strataPendingUnload: Set<String> = []
+
     /// oMLX: mirror of the mlx-serve in-flight machinery (epoch +
     /// pending-unload + residency-known) — same shared-server semantics,
     /// independent state. ONE `omlx serve` process serves every model
@@ -640,6 +646,14 @@ class ServerManager {
         if sushiDir.path != dir.path,
            FileManager.default.fileExists(atPath: sushiDir.path) {
             sushiEntries(at: sushiDir, depth: 0, into: &entries)
+        }
+        // Strata (Niko1221/Strata): one run config per model
+        // (`strata-<model>.json`) in the engine root — ONE server per
+        // config, so each entry is its own process/port pair.
+        let strataDir = URL(fileURLWithPath: resolvedStrataConfigDir())
+        if strataDir.path != dir.path,
+           FileManager.default.fileExists(atPath: strataDir.path) {
+            strataEntries(at: strataDir, into: &entries)
         }
         // Splash (paperniuk/splash M1/M2 fork) packages live under the
         // engine's own install root (~/Library/Application Support/Splash/
@@ -1389,6 +1403,169 @@ class ServerManager {
         } catch { return nil }
     }
 
+    // MARK: - Strata backend (Niko1221/Strata — own Metal engine, one config per model)
+
+    /// Root of the Strata checkout (settings override, else
+    /// `~/Projects/Strata`). Holds `.venv/bin/python`, `serve/server.py`,
+    /// `build-metal/strata` and the `strata-<model>.json` run configs.
+    func resolvedStrataEngineDir() -> String {
+        if !settings.strataEngineDir.isEmpty { return settings.strataEngineDir }
+        return NSHomeDirectory() + "/Projects/Strata"
+    }
+
+    /// Directory scanned for run configs (`strata-*.json`). Empty setting
+    /// means the engine root, where `setup.sh` writes them.
+    func resolvedStrataConfigDir() -> String {
+        if !settings.strataConfigDir.isEmpty { return settings.strataConfigDir }
+        return resolvedStrataEngineDir()
+    }
+
+    /// The venv Python that runs the server (Strata keeps its own venv; the
+    /// system Python 3.9 cannot run it).
+    func resolvedStrataPython() -> String {
+        resolvedStrataEngineDir() + "/.venv/bin/python"
+    }
+
+    /// `serve/server.py` inside the checkout.
+    func resolvedStrataServerPy() -> String {
+        resolvedStrataEngineDir() + "/serve/server.py"
+    }
+
+    /// Walk the config directory for `strata-*.json` run configs. Each one
+    /// is a model: the config names the pack, the engine binary and the
+    /// decode flags (`--spec`, `--mtp`, `--max-context`, ...). The config's
+    /// own `model_name` is the label the server answers to.
+    private func strataEntries(at dir: URL, into entries: inout [ModelEntry]) {
+        let fm = FileManager.default
+        guard let contents = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        for url in contents {
+            guard url.pathExtension.lowercased() == "json",
+                  url.lastPathComponent.hasPrefix("strata-") else { continue }
+            var name = url.deletingPathExtension().lastPathComponent
+            if let data = try? Data(contentsOf: url),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let mn = obj["model_name"] as? String, !mn.isEmpty {
+                name = mn
+            }
+            entries.append(ModelEntry(id: url.path, name: name, path: url, backend: .strata))
+        }
+    }
+
+    /// Server state on a Strata port. The engine keeps answering
+    /// `/v1/models` while the model is unloaded (`auto_load` reloads it on
+    /// the next request), so "up" and "model resident" are different
+    /// questions — return both.
+    private func strataStatus(port: Int) -> (up: Bool, loaded: Bool) {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/v1/models") else { return (false, false) }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 2.0
+        let sem = DispatchSemaphore(value: 0)
+        var up = false
+        var loaded = false
+        URLSession.shared.dataTask(with: req) { data, resp, _ in
+            defer { sem.signal() }
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return }
+            up = true
+            if let data = data,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let arr = obj["data"] as? [[String: Any]],
+               let first = arr.first,
+               let status = first["status"] as? [String: Any] {
+                loaded = (status["value"] as? String) == "loaded"
+            }
+        }.resume()
+        _ = sem.wait(timeout: .now() + 3.0)
+        return (up, loaded)
+    }
+
+    /// POST `/v1/load` or `/v1/unload`. Strata names the endpoints WITHOUT
+    /// the `-model` suffix sushi/mlx-serve use. Load is synchronous
+    /// (answers once resident); unload frees the model and keeps the
+    /// server process up.
+    private func postStrata(_ endpoint: String, modelId: String, port: Int,
+                            timeout: TimeInterval) -> Bool {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/v1/\(endpoint)") else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["model": modelId])
+        req.timeoutInterval = timeout
+        let sem = DispatchSemaphore(value: 0)
+        var ok = false
+        URLSession.shared.dataTask(with: req) { _, resp, _ in
+            if let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) { ok = true }
+            sem.signal()
+        }.resume()
+        _ = sem.wait(timeout: .now() + timeout + 1.0)
+        return ok
+    }
+
+    /// PID of the Strata server started from a given run config (one
+    /// server per config, so the config path in argv identifies it).
+    private func strataServerPid(configPath: String) -> Int32? {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/sh")
+        task.arguments = ["-c", "pgrep -f 'serve/server.py.*--config \(configPath)' | head -1"]
+        let pipe = Pipe()
+        task.standardOutput = pipe
+        task.standardError = FileHandle.nullDevice
+        do {
+            try task.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            task.waitUntilExit()
+            let s = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return Int32(s)
+        } catch { return nil }
+    }
+
+    /// Make a model resident on an ALREADY RUNNING Strata server without
+    /// blocking the UI (same shape as `beginSushiLoad`: the POST answers
+    /// only once the model is loaded, ~4 s warm / ~40 s cold).
+    private func beginStrataLoad(_ model: ModelEntry, port: Int) {
+        assertMain()
+        strataPendingUnload.remove(model.id)
+        let epoch = (strataLoadEpoch[model.id] ?? 0) + 1
+        strataLoadEpoch[model.id] = epoch
+        let modelId = model.name
+        let cfg = model.path.path
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            let ok = self.postStrata("load", modelId: modelId, port: port, timeout: 300)
+            let pid = ok ? self.strataServerPid(configPath: cfg) : nil
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                guard self.strataLoadEpoch[model.id] == epoch else {
+                    if ok, self.strataPendingUnload.remove(model.id) != nil {
+                        DispatchQueue.global(qos: .utility).async { [weak self] in
+                            _ = self?.postStrata("unload", modelId: modelId, port: port, timeout: 30)
+                        }
+                    }
+                    return
+                }
+                var s = self.modelStates[model.id] ?? ModelState()
+                if ok {
+                    s.isRunning = true
+                    s.pid = pid
+                    s.port = port
+                    s.lastError = nil
+                    self.selected.insert(model.id)
+                } else {
+                    s.isRunning = false
+                    s.pid = nil
+                    s.lastError = "Strata on 127.0.0.1:\(port) refused to load \(modelId)"
+                }
+                self.modelStates[model.id] = s
+                self.syncQueue.async { [weak self] in
+                    self?.syncWithRunningProcesses()
+                }
+            }
+        }
+    }
+
     /// Walk the mlx-serve store (org/model nesting, max depth 2) and collect
     /// directories that look like models (config.json + *.safetensors).
     /// Unlike MLX entries these all share ONE server process on
@@ -2013,6 +2190,30 @@ class ServerManager {
                 atPath: sushiLogDir, withIntermediateDirectories: true)
             args += ["--log-file", sushiLogDir + "/serve.log"]
             beginSushiLoad(model, port: sushiPort, waitForHealth: true)
+        case .strata:
+            // Strata (Niko1221/Strata): ONE server process per run config
+            // (`strata-<model>.json`). Unlike sushi there is no shared
+            // store — the config names the pack, the engine binary, the
+            // context and the decode flags, and the server loads that model
+            // at STARTUP (that is the load). Model-level free/reload
+            // afterwards is POST /v1/unload and /v1/load (`auto_load`
+            // reloads on the next request), so an already-running server on
+            // this port is adopted and asked to load instead of spawning a
+            // second copy. Ports: per-model override, else settings default
+            // 13000 (Strata's own default 8080 collides with llama.cpp).
+            executable = resolvedStrataPython()
+            let strataPort = perModelPort(for: model) != 0
+                ? perModelPort(for: model)
+                : settings.strataPort
+            if strataStatus(port: strataPort).up {
+                beginStrataLoad(model, port: strataPort)
+                return
+            }
+            args += [resolvedStrataServerPy(),
+                     "--engine", "strata",
+                     "--config", model.path.path]
+            statePort = strataPort
+            args += ["--port", "\(statePort)"]
         }
 
         // Bind to localhost (security + convenience) and the chosen port.
@@ -2020,7 +2221,7 @@ class ServerManager {
         // port, localhost default).
         if model.backend != .omlx && model.backend != .mtplx && model.backend != .ds4
             && model.backend != .mlxserve && model.backend != .splash
-            && model.backend != .sushi {
+            && model.backend != .sushi && model.backend != .strata {
             args += ["--host", "127.0.0.1", "--port", "\(port)"]
         }
 
@@ -2069,6 +2270,7 @@ class ServerManager {
             case .mlxserve: installHint = "brew install mlx-serve (tap: ddalcu/mlx-serve) — or stage a release tarball from github.com/ddalcu/mlx-serve/releases"
             case .splash: installHint = "install the M1/M2 fork: download install-m1.sh from github.com/paperniuk/splash releases (release 1.3.2-m1.2) and run it — installs splash-m1 to /opt/homebrew/bin; on 1.3.x serve upstream models (mlx-community/Qwen3.8-27B-4bit) — the old -Splash packs no longer load"
             case .sushi: installHint = "brew install beamivalice/tap/sushi — or stage the release tarball from github.com/beamivalice/sushi/releases"
+            case .strata: installHint = "install Strata from source: git clone https://github.com/Niko1221/Strata && cd Strata && ./setup.sh --yes --model Q2_0 (creates .venv and the strata-<model>.json run config), then point Settings → Backends → Strata at that folder"
             }
             var s = modelStates[model.id] ?? ModelState()
             s.isRunning = false
@@ -2215,6 +2417,31 @@ class ServerManager {
             // Best effort: try the store-relative id, then the folder name.
             if !postMlxServe("unload-model", modelId: rel, port: port, timeout: 10) {
                 _ = postMlxServe("unload-model", modelId: leaf, port: port, timeout: 10)
+            }
+            if var s = modelStates[model.id] {
+                s.isRunning = false
+                s.pid = nil
+                modelStates[model.id] = s
+            }
+            selected.remove(model.id)
+            return
+        }
+        // Strata: ONE server per model, and the server keeps running with
+        // the model freed (POST /v1/unload, `auto_load` reloads on the next
+        // request). Stopping the row frees 38 GB without paying the ~40 s
+        // cold start again; the process itself goes away with Stop Server.
+        if model.backend == .strata {
+            let pmPort = perModelPort(for: model)
+            let port = pmPort != 0 ? pmPort : settings.strataPort
+            strataLoadEpoch[model.id] = (strataLoadEpoch[model.id] ?? 0) + 1
+            strataPendingUnload.insert(model.id)
+            let modelId = model.name
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                guard let self = self else { return }
+                _ = self.postStrata("unload", modelId: modelId, port: port, timeout: 60)
+                self.syncQueue.async { [weak self] in
+                    self?.syncWithRunningProcesses()
+                }
             }
             if var s = modelStates[model.id] {
                 s.isRunning = false
@@ -3108,6 +3335,7 @@ class ServerManager {
                 || s.contains("mtplx.server") || s.contains("mtplx serve")
                 || s.contains("ds4-server")
                 || (s.contains("Splash-M1/") && s.contains("server.py"))
+                || (s.contains("serve/server.py") && s.contains("--config"))
                 || s.range(of: #"^\s*\d+\s+(?:\S*/)?mlx-serve\s+serve(\s|$)"#, options: .regularExpression) != nil
                 || s.range(of: #"^\s*\d+\s+(?:\S*/)?sushi\s+serve(\s|$)"#, options: .regularExpression) != nil else { continue }
 
@@ -3166,6 +3394,30 @@ class ServerManager {
                 for m in models where m.backend == .mlxserve {
                     if let loaded = loaded, !loaded.contains(mlxServeModelId(for: m)) { continue }
                     externalStates[m.id] = (pid: pid, port: port, ctx: 0)
+                }
+                continue
+            }
+
+            // Strata: ONE server per run config, so argv's --config path
+            // identifies the row. Residency comes from /v1/models
+            // (`status.value == "loaded"`), not from the socket: the engine
+            // keeps answering while the model is unloaded and reloads it on
+            // the next request, so a live port alone proves nothing.
+            if s.contains("serve/server.py") && s.contains("--config") {
+                let trimmed = s.drop(while: { $0 == " " })
+                let pidStr = trimmed.prefix(while: { $0.isNumber })
+                guard let pid = Int32(pidStr), pid > 0 else { continue }
+                var port = settings.strataPort > 0 ? settings.strataPort : 13000
+                if let pm = s.range(of: #"--port (\d+)"#, options: .regularExpression),
+                   let p = Int(String(s[pm].split(separator: " ").last ?? "")) {
+                    port = p
+                }
+                guard let cm = s.range(of: #"--config (\S+)"#, options: .regularExpression) else { continue }
+                let cfg = String(s[cm].split(separator: " ").last ?? "")
+                if strataStatus(port: port).loaded {
+                    for m in models where m.backend == .strata && m.path.path == cfg {
+                        externalStates[m.id] = (pid: pid, port: port, ctx: 0)
+                    }
                 }
                 continue
             }
@@ -3367,6 +3619,12 @@ class ServerManager {
         settings.sushiModelDir = d.string(forKey: "sushiModelDir") ?? ""
         let shp = d.integer(forKey: "sushiPort")
         settings.sushiPort = shp == 0 ? 12345 : shp
+
+        // Strata (Niko1221/Strata — its own Metal engine) settings.
+        settings.strataEngineDir = d.string(forKey: "strataEngineDir") ?? ""
+        settings.strataConfigDir = d.string(forKey: "strataConfigDir") ?? ""
+        let stp = d.integer(forKey: "strataPort")
+        settings.strataPort = stp == 0 ? 13000 : stp
         // App-wide extra args default to empty.
         settings.globalExtraArgs = d.string(forKey: "globalExtraArgs") ?? ""
         // Chat template override: empty = use built-in template.
@@ -3455,6 +3713,9 @@ class ServerManager {
         d.set(settings.sushiServerPath, forKey: "sushiServerPath")
         d.set(settings.sushiModelDir, forKey: "sushiModelDir")
         d.set(settings.sushiPort, forKey: "sushiPort")
+        d.set(settings.strataEngineDir, forKey: "strataEngineDir")
+        d.set(settings.strataConfigDir, forKey: "strataConfigDir")
+        d.set(settings.strataPort, forKey: "strataPort")
         d.set(settings.globalExtraArgs, forKey: "globalExtraArgs")
         d.set(settings.chatTemplatePath, forKey: "chatTemplatePath")
         d.set(settings.enableMtp, forKey: "enableMtp")

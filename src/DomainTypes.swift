@@ -116,6 +116,15 @@ enum ModelBackend: String, CaseIterable, Identifiable {
     /// load on demand; unload frees one model via POST /v1/unload-model
     /// and the server stays up.
     case sushi = "sushi"
+    /// Strata (Niko1221/Strata) — its own Metal engine that runs
+    /// Qwen3.8-Flash-Next GGUF packs on Apple Silicon. ONE server process
+    /// per model: the run config (`strata-<model>.json`) names the pack,
+    /// the engine binary and the decode flags, and the server loads that
+    /// model at startup. Model-level free/reload afterwards via
+    /// POST /v1/unload and /v1/load (`auto_load` reloads on the next
+    /// request). Runs from its own venv (`<engine>/.venv/bin/python
+    /// serve/server.py --engine strata --config <cfg>`).
+    case strata = "Strata"
 
     /// `Identifiable` conformance uses the raw value (e.g. "GGUF").
     var id: String { rawValue }
@@ -135,6 +144,7 @@ enum ModelBackend: String, CaseIterable, Identifiable {
         case .mlxserve: return "bolt.horizontal"
         case .splash: return "drop"
         case .sushi: return "fish"
+        case .strata: return "square.stack.3d.up"
         }
     }
 }
@@ -319,6 +329,21 @@ struct AppSettings {
     /// convention — clear of llama.cpp 8080, oMLX 8000, MTPLX 8085,
     /// DS4 8090, Splash 8095, mlx-serve 11234).
     var sushiPort: Int = 12345
+
+    /// Root of the Strata checkout (`serve/server.py`, `.venv/bin/python`,
+    /// `build-metal/strata`, and the `strata-<model>.json` run configs).
+    /// Empty = `~/Projects/Strata`.
+    var strataEngineDir: String = ""
+
+    /// Directory scanned for Strata run configs (`strata-*.json`). Empty =
+    /// the engine root, where `setup.sh` writes them.
+    var strataConfigDir: String = ""
+
+    /// TCP port for a Strata server. Default 13000 — clear of llama.cpp
+    /// 8080, oMLX 8000, MTPLX 8085, DS4 8090, Splash 8095, mlx-serve 11234,
+    /// sushi 12345 and Strata's own 8080 default. One server per model, so
+    /// a per-model port override lets two Strata configs run at once.
+    var strataPort: Int = 13000
 
     /// Free-form string of extra args passed to every server process.
     /// Parsed with `parseArgs` in `ServerManager` to handle quoting.

@@ -140,9 +140,10 @@ enum McpTools {
         let stringKeys = ["modelsDir", "llamaServerPath", "mlxServerPath", "chatTemplatePath",
                           "globalExtraArgs", "kvCacheTypeK", "kvCacheTypeV",
                           "splashServerPath", "splashModelDir",
-                          "sushiServerPath", "sushiModelDir"]
+                          "sushiServerPath", "sushiModelDir",
+                          "strataEngineDir", "strataConfigDir"]
         let intKeys = ["defaultPort", "defaultCtxSize", "topK", "seed", "cpuThreads", "batchSize",
-                       "mlxMaxKvSize", "ttlMinutes", "splashPort", "sushiPort"]
+                       "mlxMaxKvSize", "ttlMinutes", "splashPort", "sushiPort", "strataPort"]
         // Per-key defaults — matching AppSettings' Swift-side defaults
         // (DomainTypes.swift). A blanket `false` here previously made
         // every true-by-default toggle (MTP, flash attention, thinking,
@@ -303,6 +304,9 @@ enum McpTools {
                 let hb = "/opt/homebrew/bin/splash-m1"
                 path = FileManager.default.isExecutableFile(atPath: hb) ? hb : home + "/.local/bin/splash-m1"
             }
+        } else if m.backend == "Strata" {
+            let engine = Prefs.path("strataEngineDir", default: home + "/Projects/Strata")
+            path = engine + "/.venv/bin/python"
         } else if m.backend == "sushi" {
             let p = Prefs.string("sushiServerPath")
             if !p.isEmpty {

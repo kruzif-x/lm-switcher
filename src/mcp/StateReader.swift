@@ -224,6 +224,24 @@ func discoverModels() -> [DiscoveredModel] {
         }
     }
 
+    // Strata (Niko1221/Strata): ONE run config (`strata-*.json`) per model,
+    // each served by its own process. The config's own model_name is the
+    // label the server answers to.
+    let strataCfgDir = Prefs.path("strataConfigDir",
+                                  default: Prefs.path("strataEngineDir",
+                                                      default: NSHomeDirectory() + "/Projects/Strata"))
+    if fm.fileExists(atPath: strataCfgDir),
+       let files = try? fm.contentsOfDirectory(atPath: strataCfgDir) {
+        for f in files where f.hasPrefix("strata-") && f.hasSuffix(".json") {
+            let full = strataCfgDir + "/" + f
+            var name = (f as NSString).deletingPathExtension
+            if let d = fm.contents(atPath: full),
+               let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+               let mn = o["model_name"] as? String, !mn.isEmpty { name = mn }
+            out.append(DiscoveredModel(backend: "Strata", path: full, name: name))
+        }
+    }
+
     // Splash (paperniuk/splash M1/M2 fork): packages under the engine's own
     // install root (<org>/<repo> nesting, depth <= 2). Installed entries are
     // SYMLINKS into the shared HF cache — fileExists follows them, so both
@@ -366,6 +384,7 @@ func readRunning(models: [DiscoveredModel]) -> [RunningModel] {
                 || text.contains("mtplx.server") || text.contains("mtplx serve")
                 || text.contains("ds4-server")
                 || (text.contains("Splash-M1/") && text.contains("server.py"))
+                || (text.contains("serve/server.py") && text.contains("--config"))
                 || text.range(of: #"^\d+\s+(?:\S*/)?mlx-serve\s+serve(\s|$)"#, options: .regularExpression) != nil
                 || text.range(of: #"^\d+\s+(?:\S*/)?sushi\s+serve(\s|$)"#, options: .regularExpression) != nil else { continue }
             guard let sp = text.firstIndex(of: " "), let pid = Int32(text[..<sp]),
@@ -446,6 +465,23 @@ func readRunning(models: [DiscoveredModel]) -> [RunningModel] {
                 continue
             }
 
+            // Strata: ONE process per run config, so argv's --config path
+            // identifies the row. Residency comes from /v1/models
+            // (`status.value == "loaded"`) — the engine answers while the
+            // model is unloaded and reloads it on the next request.
+            if args.contains("serve/server.py") && args.contains("--config") {
+                var stPort = Prefs.int("strataPort", default: 13000)
+                if let p = firstMatch(#"--port (\d+)"#, in: args).flatMap(Int.init) { stPort = p }
+                guard let cfg = firstMatch(#"--config (\S+)"#, in: args) else { continue }
+                guard strataModelLoaded(port: stPort) else { continue }
+                guard let m = models.first(where: { $0.backend == "Strata" && $0.path == cfg }) else { continue }
+                seenPids.insert(pid)
+                out.append(RunningModel(hash: m.hash, pid: pid, port: stPort, model: m,
+                                        displayName: m.name, backend: "Strata", ctxSize: nil,
+                                        fromPidFile: false))
+                continue
+            }
+
             // Splash (paperniuk/splash M1/M2 fork): the launcher execs as
             // `python3 -u …/Splash-M1/<ver>/server/server.py <model>/target
             // <model>/draft … --model org/repo --port N`. Only the server
@@ -508,7 +544,7 @@ func firstMatch(_ pattern: String, in text: String) -> String? {
 /// llama-server serves /health; mlx_lm.server, oMLX, DS4, mlx-serve and
 /// Splash serve /v1/models (§3.3).
 func probeHealthy(port: Int, backend: String) -> Bool {
-    let path = (backend == "MLX" || backend == "oMLX" || backend == "DS4" || backend == "mlx-serve" || backend == "Splash" || backend == "sushi") ? "/v1/models" : "/health"
+    let path = (backend == "MLX" || backend == "oMLX" || backend == "DS4" || backend == "mlx-serve" || backend == "Splash" || backend == "sushi" || backend == "Strata") ? "/v1/models" : "/health"
     guard let url = URL(string: "http://127.0.0.1:\(port)\(path)") else { return false }
     var req = URLRequest(url: url)
     req.timeoutInterval = 2.0
@@ -595,6 +631,31 @@ func sushiLoadedIds(port: Int) -> Set<String>? {
     }.resume()
     _ = sem.wait(timeout: .now() + 3.0)
     return ids
+}
+
+// MARK: - Strata residency
+
+/// Is the Strata server on `port` reporting its model LOADED? The engine
+/// answers /v1/models while unloaded (`auto_load` reloads on the next
+/// request), so a live port alone must never be read as "running".
+func strataModelLoaded(port: Int) -> Bool {
+    guard let url = URL(string: "http://127.0.0.1:\(port)/v1/models") else { return false }
+    var req = URLRequest(url: url)
+    req.timeoutInterval = 2.0
+    let sem = DispatchSemaphore(value: 0)
+    var loaded = false
+    URLSession.shared.dataTask(with: req) { data, resp, _ in
+        defer { sem.signal() }
+        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let data = data,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let arr = obj["data"] as? [[String: Any]],
+              let first = arr.first,
+              let status = first["status"] as? [String: Any] else { return }
+        loaded = (status["value"] as? String) == "loaded"
+    }.resume()
+    _ = sem.wait(timeout: .now() + 3.0)
+    return loaded
 }
 
 // MARK: - oMLX residency
@@ -713,6 +774,9 @@ func stateSnapshot() -> [String: Any] {
     if splashPort > portHi { portHi = splashPort }
     if sushiPort < portLo { portLo = sushiPort }
     if sushiPort > portHi { portHi = sushiPort }
+    let strataPort = Prefs.int("strataPort", default: 13000)
+    if strataPort < portLo { portLo = strataPort }
+    if strataPort > portHi { portHi = strataPort }
     // A shared server (mlx-serve, oMLX) maps onto EVERY model it serves,
     // so several Running entries can share one port — build the map
     // tolerantly (first wins) instead of trapping on a duplicate key.

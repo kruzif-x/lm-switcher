@@ -183,6 +183,9 @@ struct SettingsView: View {
     @State private var sushiServerPath: String
     @State private var sushiModelDir: String
     @State private var sushiPortStr: String
+    @State private var strataEngineDir: String
+    @State private var strataConfigDir: String
+    @State private var strataPortStr: String
     @State private var globalExtraArgs: String
     @State private var chatTemplatePath: String
     @State private var enableMtp: Bool
@@ -252,6 +255,9 @@ struct SettingsView: View {
         _sushiServerPath    = State(initialValue: manager.settings.sushiServerPath)
         _sushiModelDir      = State(initialValue: manager.settings.sushiModelDir)
         _sushiPortStr       = State(initialValue: "\(manager.settings.sushiPort)")
+        _strataEngineDir    = State(initialValue: manager.settings.strataEngineDir)
+        _strataConfigDir    = State(initialValue: manager.settings.strataConfigDir)
+        _strataPortStr      = State(initialValue: "\(manager.settings.strataPort)")
         _globalExtraArgs  = State(initialValue: manager.settings.globalExtraArgs)
         _chatTemplatePath = State(initialValue: manager.settings.chatTemplatePath)
         _enableMtp        = State(initialValue: manager.settings.enableMtp)
@@ -350,6 +356,10 @@ struct SettingsView: View {
         .onChange(of: sushiServerPath)    { _, v in manager.settings.sushiServerPath = v }
         .onChange(of: sushiModelDir)      { _, v in manager.settings.sushiModelDir = v; manager.refreshModels() }
         .onChange(of: sushiPortStr)       { _, v in manager.settings.sushiPort = Int(v) ?? 12345 }
+        .modifier(StrataSettingsSync(engineDir: $strataEngineDir,
+                                     configDir: $strataConfigDir,
+                                     portStr: $strataPortStr,
+                                     manager: manager))
         .onChange(of: orcaEnabled)      { _, v in manager.settings.orcaEnabled = v }
         .onChange(of: orcaBaseURL)      { _, v in manager.settings.orcaBaseURL = v }
         .onChange(of: orcaDefaultModel) { _, v in manager.settings.orcaDefaultModel = v }
@@ -391,6 +401,9 @@ struct SettingsView: View {
         sushiServerPath    = d.sushiServerPath
         sushiModelDir      = d.sushiModelDir
         sushiPortStr       = "\(d.sushiPort)"
+        strataEngineDir    = d.strataEngineDir
+        strataConfigDir    = d.strataConfigDir
+        strataPortStr      = "\(d.strataPort)"
         globalExtraArgs = d.globalExtraArgs
         chatTemplatePath = d.chatTemplatePath
         enableMtp       = d.enableMtp
@@ -455,6 +468,9 @@ struct SettingsView: View {
         sushiServerPath    = s.sushiServerPath
         sushiModelDir      = s.sushiModelDir
         sushiPortStr       = "\(s.sushiPort)"
+        strataEngineDir    = s.strataEngineDir
+        strataConfigDir    = s.strataConfigDir
+        strataPortStr      = "\(s.strataPort)"
         globalExtraArgs = s.globalExtraArgs
         chatTemplatePath = s.chatTemplatePath
         enableMtp       = s.enableMtp
@@ -532,6 +548,44 @@ struct SettingsView: View {
     }
 
     // MARK: - Backends card
+
+    /// Strata backend settings, kept out of `backendsCard`'s expression:
+    /// three more rows pushed the SwiftUI type-checker over its limit
+    /// ("unable to type-check this expression in reasonable time").
+    @ViewBuilder
+    private var strataBackendRows: some View {
+        Divider().padding(.leading, 14)
+        pathRow(
+            label: "Strata engine dir",
+            hint: "Strata checkout (default: ~/Projects/Strata) — needs .venv/bin/python, serve/server.py and the strata-<model>.json run configs",
+            text: $strataEngineDir,
+            isDir: true,
+            checkExecutable: false
+        ) { url in
+            strataEngineDir = url.path
+            manager.settings.strataEngineDir = url.path
+            manager.refreshModels()
+        }
+        Divider().padding(.leading, 14)
+        pathRow(
+            label: "Strata config dir",
+            hint: "Where strata-*.json run configs are scanned (one config = one model; empty = the engine dir)",
+            text: $strataConfigDir,
+            isDir: true,
+            checkExecutable: false
+        ) { url in
+            strataConfigDir = url.path
+            manager.settings.strataConfigDir = url.path
+            manager.refreshModels()
+        }
+        Divider().padding(.leading, 14)
+        inlineFieldRow(
+            label: "Strata port",
+            placeholder: "13000",
+            text: $strataPortStr
+        )
+        .help("TCP port for a Strata server (default 13000 — Strata's own default 8080 collides with llama.cpp). One server per model: set a per-model port to run two configs at once.")
+    }
 
     private var backendsCard: some View {
         settingsCard(label: "Backends", symbol: "terminal") {
@@ -727,6 +781,7 @@ struct SettingsView: View {
                 text: $sushiPortStr
             )
             .help("Shared TCP port for the sushi server (default 12345).")
+            strataBackendRows
             Divider().padding(.leading, 14)
             pathRow(
                 label: "Chat template",
@@ -1697,7 +1752,7 @@ struct SettingsView: View {
                                   detail: "This history is kept whether or not \"Notify on agent actions\" is on — that toggle only controls the macOS notification, not what the clock icon can show you.",
                                   mono: false)
                         helpEntry("Which engine runs your model?",
-                                  "The engine is decided when the app DISCOVERS the model — the file format plus the folder it lives in. GGUF files → llama-server (or ds4-server when they sit in the DS4 folder). Folders → MLX-shaped, then the tree that owns them wins: mtplx_runtime.json → MTPLX, the mlx-serve store → mlx-serve, the sushi store → sushi, the oMLX root → oMLX, a Splash package (manifest.json + target/, under the Splash root) → Splash, otherwise mlx_lm.server. Eight engines, one owner per tree — nothing double-lists.",
+                                  "The engine is decided when the app DISCOVERS the model — the file format plus the folder it lives in. GGUF files → llama-server (or ds4-server when they sit in the DS4 folder). Folders → MLX-shaped, then the tree that owns them wins: mtplx_runtime.json → MTPLX, the mlx-serve store → mlx-serve, the sushi store → sushi, the oMLX root → oMLX, a Splash package (manifest.json + target/, under the Splash root) → Splash, a Strata run config (strata-<model>.json in the Strata config dir) → Strata, otherwise mlx_lm.server. Nine engines, one owner per tree — nothing double-lists.",
                                   detail: "There is no engine picker: to run the same weights on another engine, put a REAL copy in that engine's root (symlinks are ignored — except in the Splash root, where the installer symlinks packages on purpose). Or hot-load any MLX folder into mlx-serve with POST /v1/load-model. \"Switch\" swaps WHICH model runs, never the engine. Full map — opens in a window right here:",
                                   mono: false)
                         Button("Open the engine-selection map") { EngineMapWindow.shared.show() }
@@ -2214,7 +2269,7 @@ struct SettingsView: View {
                     }
                     Text("LM Switcher")
                         .font(.title2).fontWeight(.medium)
-                    Text("Version 0.9.16b (beta)")
+                    Text("Version 0.9.17b (beta)")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 .padding(.top, 24)
@@ -2307,5 +2362,34 @@ struct SettingsView: View {
             }
             .frame(maxWidth: .infinity)
         }
+    }
+}
+
+
+// MARK: - Strata settings sync
+
+/// Strata's three backend fields, kept in their own modifier: adding three
+/// more `.onChange` links to SettingsView.body pushed the SwiftUI
+/// type-checker over its limit ("unable to type-check this expression in
+/// reasonable time"), so they live here and cost the body ONE element.
+private struct StrataSettingsSync: ViewModifier {
+    @Binding var engineDir: String
+    @Binding var configDir: String
+    @Binding var portStr: String
+    let manager: ServerManager
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: engineDir) { _, v in
+                manager.settings.strataEngineDir = v
+                manager.refreshModels()
+            }
+            .onChange(of: configDir) { _, v in
+                manager.settings.strataConfigDir = v
+                manager.refreshModels()
+            }
+            .onChange(of: portStr) { _, v in
+                manager.settings.strataPort = Int(v) ?? 13000
+            }
     }
 }
