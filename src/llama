@@ -1093,7 +1093,10 @@ load_model() {
     # launcher exits — none of which changes that the model is resident.
     # Residency, not process liveness, is the truth (2026-10-09).
     local newpid; newpid=$!
-    if [[ "$type" != "sushi" && "$type" != "omlx" ]]; then
+    # Strata joins them: its unload frees the MODEL and keeps the process
+    # (`auto_load` reloads it on the next request), so a pidfile would claim
+    # the model is running long after it was freed.
+    if [[ "$type" != "sushi" && "$type" != "omlx" && "$type" != "strata" ]]; then
         echo "$newpid" > "$pf"
         # Second line is the port — for fast get_port_for() without ps.
         echo "$newpid --port $port" >> "$pf"
@@ -1600,6 +1603,23 @@ cmd_unload() {
                     echo "✓ $name unloaded (Strata server on :$STRATA_PORT stays up; the next request reloads it)"
                 else
                     echo "○ $name is not currently resident on the Strata server (nothing to free)"
+                fi
+            elif [[ "$type" == "strata" ]]; then
+                # Strata: one process per run config, no pidfile (residency
+                # is the truth). Free the model first, then stop the
+                # process found by its --config path.
+                if nc -z 127.0.0.1 "$STRATA_PORT" 2>/dev/null; then
+                    curl -sf -m 30 -X POST "http://127.0.0.1:$STRATA_PORT/v1/unload" \
+                         -H 'Content-Type: application/json' \
+                         -d "{\"model\":\"$name\"}" >/dev/null 2>&1 || true
+                fi
+                local st_pid
+                st_pid=$(pgrep -f "serve/server.py.*--config $path" | head -1)
+                if [[ -n "$st_pid" ]]; then
+                    kill "$st_pid" 2>/dev/null
+                    echo "✓ $name stopped (Strata server PID $st_pid terminated)"
+                else
+                    echo "○ $name is not running"
                 fi
             elif [[ "$type" == "splash" && ! -f "$pf" ]]; then
                 # Splash: one server per model. No pidfile means the APP

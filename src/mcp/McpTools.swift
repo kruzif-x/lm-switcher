@@ -236,10 +236,11 @@ enum McpTools {
     /// through `llama unload`; app-launched ones (no PID file — invisible to
     /// the CLI) are TERMed directly, exactly what the app's own Unload does.
     private static func unloadRunning(_ r: RunningModel) -> Bool {
-        if r.backend == "mlx-serve" || r.backend == "sushi" {
-            // Shared server: unload frees THIS model's memory
-            // (server-level, not process-level — the pid legitimately stays
-            // alive), so don't wait for pid death.
+        if r.backend == "mlx-serve" || r.backend == "sushi" || r.backend == "Strata" {
+            // Server-level unload: the model's memory is freed but the
+            // process legitimately stays alive (mlx-serve/sushi serve a
+            // whole store; a Strata server stays up for `auto_load`), so
+            // never wait for pid death here.
             let rc = Launcher.runCli(["unload", r.displayName]).status
             if rc == 0 { logAgentEvent("unloaded", model: r.displayName) }
             return rc == 0
