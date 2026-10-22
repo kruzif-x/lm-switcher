@@ -1604,22 +1604,14 @@ cmd_unload() {
                 else
                     echo "○ $name is not currently resident on the Strata server (nothing to free)"
                 fi
-            elif [[ "$type" == "strata" ]]; then
-                # Strata: one process per run config, no pidfile (residency
-                # is the truth). Free the model first, then stop the
-                # process found by its --config path.
-                if nc -z 127.0.0.1 "$STRATA_PORT" 2>/dev/null; then
-                    curl -sf -m 30 -X POST "http://127.0.0.1:$STRATA_PORT/v1/unload" \
-                         -H 'Content-Type: application/json' \
-                         -d "{\"model\":\"$name\"}" >/dev/null 2>&1 || true
-                fi
-                local st_pid
-                st_pid=$(pgrep -f "serve/server.py.*--config $path" | head -1)
-                if [[ -n "$st_pid" ]]; then
-                    kill "$st_pid" 2>/dev/null
-                    echo "✓ $name stopped (Strata server PID $st_pid terminated)"
-                else
-                    echo "○ $name is not running"
+                # `stop` additionally ends the server process (one per config).
+                if [[ "${WANT_STOP:-0}" == "1" ]]; then
+                    local st_pid
+                    st_pid=$(pgrep -f "serve/server.py.*--config $path" | head -1)
+                    if [[ -n "$st_pid" ]]; then
+                        kill "$st_pid" 2>/dev/null
+                        echo "✓ $name stopped (Strata server PID $st_pid terminated)"
+                    fi
                 fi
             elif [[ "$type" == "splash" && ! -f "$pf" ]]; then
                 # Splash: one server per model. No pidfile means the APP
@@ -1771,7 +1763,8 @@ case "${1:-help}" in
     status)         cmd_status ;;
     list|ls)        cmd_list ;;
     load)           shift; cmd_load "$@" ;;
-    unload|stop)    shift; cmd_unload "$@" ;;
+    unload)         shift; cmd_unload "$@" ;;
+    stop)           shift; WANT_STOP=1 cmd_unload "$@" ;;
     switch|swap)    shift; cmd_switch "$@" ;;
     ctx)            shift; cmd_ctx "$@" ;;
     port)           shift; cmd_port "$@" ;;
