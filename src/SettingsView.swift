@@ -160,6 +160,7 @@ struct SettingsView: View {
 
     // Local @State mirrors of manager.settings
     @State private var modelsDir: String
+    @State private var extraModelsDirsStr: String
     @State private var defaultPort: String
     @State private var defaultCtxSize: String
     @State private var llamaServerPath: String
@@ -232,6 +233,7 @@ struct SettingsView: View {
         self.manager = manager
         _selectedTab    = State(initialValue: initialTab)
         _modelsDir      = State(initialValue: manager.settings.modelsDir)
+        _extraModelsDirsStr = State(initialValue: manager.settings.extraModelsDirs.joined(separator: ", "))
         _defaultPort    = State(initialValue: "\(manager.settings.defaultPort)")
         _defaultCtxSize = State(initialValue: manager.formatCtxDisplay(manager.settings.defaultCtxSize))
         _llamaServerPath  = State(initialValue: manager.settings.llamaServerPath)
@@ -288,7 +290,12 @@ struct SettingsView: View {
         _orcaKeyIsSet     = State(initialValue: OrcaRouter.loadKey() != nil)
     }
 
-    var body: some View {
+    /// Tab container, extracted from `body`. One single expression holding the
+    /// tab view + ~25 `.onChange` + two `.modifier(...)` calls exceeded the
+    /// type-checker budget under Swift 6.3 ("unable to type-check this
+    /// expression in reasonable time"); each `some View` property is checked
+    /// on its own, which keeps the solver well inside its limit.
+    private var tabsView: some View {
         VStack(spacing: 0) {
             TabView(selection: $selectedTab) {
                 globalPane
@@ -321,11 +328,23 @@ struct SettingsView: View {
             }
         }
         .frame(width: 580, height: selectedTab < 3 ? 520 : 500)
+    }
+
+    /// Settings-sync modifiers, extracted from `body` for the same
+    /// type-checker reason as `tabsView`.
+    private var syncedView: some View {
+        tabsView
         .onReceive(NotificationCenter.default.publisher(
             for: UserDefaults.didChangeNotification)
             .debounce(for: .milliseconds(400), scheduler: RunLoop.main)) { _ in
             reloadMirrors()
         }
+    }
+
+    /// Defaults-sync modifier stage (32 bindings), split out for the same
+    /// type-checker reason.
+    private var defaultsSyncedView: some View {
+        syncedView
         .modifier(LocalSettingsModifier(
             manager: manager,
             modelsDir: $modelsDir, defaultPort: $defaultPort,
@@ -340,6 +359,11 @@ struct SettingsView: View {
             repeatPenalty: $repeatPenalty, seedStr: $seedStr,
             cpuThreadsStr: $cpuThreadsStr, batchSizeStr: $batchSizeStr,
             mlock: $mlock, noMmap: $noMmap, mlxMaxKvSizeStr: $mlxMaxKvSizeStr))
+    }
+
+    /// Per-engine `.onChange` sync stage, split out for the same reason.
+    private var onChangeSyncedView: some View {
+        defaultsSyncedView
         .onChange(of: mtplxServerPath) { _, v in manager.settings.mtplxServerPath = v }
         .onChange(of: mtplxPortStr)    { _, v in manager.settings.mtplxPort = Int(v) ?? 8085 }
         .onChange(of: mtplxDepthStr)   { _, v in manager.settings.mtplxDepth = Int(v) ?? 3 }
@@ -347,15 +371,29 @@ struct SettingsView: View {
         .onChange(of: ds4ServerPath)   { _, v in manager.settings.ds4ServerPath = v }
         .onChange(of: ds4ModelDir)     { _, v in manager.settings.ds4ModelDir = v; manager.refreshModels() }
         .onChange(of: ds4PortStr)      { _, v in manager.settings.ds4Port = Int(v) ?? 8090 }
+    }
+
+    /// MLX-family engine `.onChange` stage.
+    private var engineOnChangeView: some View {
+        onChangeSyncedView
         .onChange(of: mlxServeServerPath) { _, v in manager.settings.mlxServeServerPath = v }
         .onChange(of: mlxServeModelDir)   { _, v in manager.settings.mlxServeModelDir = v; manager.refreshModels() }
         .onChange(of: mlxServePortStr)    { _, v in manager.settings.mlxServePort = Int(v) ?? 11234 }
         .onChange(of: splashServerPath)   { _, v in manager.settings.splashServerPath = v }
         .onChange(of: splashModelDir)     { _, v in manager.settings.splashModelDir = v; manager.refreshModels() }
         .onChange(of: splashPortStr)      { _, v in manager.settings.splashPort = Int(v) ?? 8095 }
+    }
+
+    /// Remaining engine `.onChange` stage.
+    private var sushiOnChangeView: some View {
+        engineOnChangeView
         .onChange(of: sushiServerPath)    { _, v in manager.settings.sushiServerPath = v }
         .onChange(of: sushiModelDir)      { _, v in manager.settings.sushiModelDir = v; manager.refreshModels() }
         .onChange(of: sushiPortStr)       { _, v in manager.settings.sushiPort = Int(v) ?? 12345 }
+    }
+
+    var body: some View {
+        sushiOnChangeView
         .modifier(StrataSettingsSync(engineDir: $strataEngineDir,
                                      configDir: $strataConfigDir,
                                      portStr: $strataPortStr,
@@ -375,9 +413,42 @@ struct SettingsView: View {
         }
     }
 
+    /// Secondary scan roots. Lives in its own `AnyView` property so the
+    /// already-large `modelsCard` expression stays inside the solver budget.
+    private var extraRootsRow: AnyView {
+        AnyView(HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Extra model roots")
+                    .font(.system(size: 12, weight: .medium))
+                Text("Comma-separated paths scanned with the root above — Return applies")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            TextField("~/AI/models/gguf", text: $extraModelsDirsStr)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 11, design: .monospaced))
+                .frame(width: 300)
+                .onSubmit { applyExtraRoots() }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6))
+    }
+
+    private func applyExtraRoots() {
+        let dirs = extraModelsDirsStr
+            .split(whereSeparator: { $0 == "," || $0 == ";" })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        manager.settings.extraModelsDirs = dirs
+        manager.saveSettings()
+        manager.refreshModels()
+    }
+
     private func restoreDefaults() {
         let d = AppSettings()
         modelsDir       = d.modelsDir
+        extraModelsDirsStr = d.extraModelsDirs.joined(separator: ", ")
         defaultPort     = "\(d.defaultPort)"
         defaultCtxSize  = manager.formatCtxDisplay(d.defaultCtxSize)
         llamaServerPath = d.llamaServerPath
@@ -530,6 +601,8 @@ struct SettingsView: View {
                 manager.refreshModels()
                 manager.startWatching()
             }
+            Divider().padding(.leading, 14)
+            extraRootsRow
             Divider().padding(.leading, 14)
             HStack(spacing: 0) {
                 shortFieldRow(label: "Default port", placeholder: "8080", text: $defaultPort)

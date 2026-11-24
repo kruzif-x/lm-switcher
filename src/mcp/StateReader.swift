@@ -43,6 +43,10 @@ struct Prefs {
     /// degenerate (`hasPrefix("" + "/")` matches EVERY absolute path) and
     /// the scans silently lose every model. Reproduced 2026-09-30:
     /// discovery returned only oMLX while the app listed everything.
+    /// Array-valued preference (e.g. `extraModelsDirs`).
+    static func stringArray(_ key: String) -> [String] {
+        (value(key) as? [String]) ?? []
+    }
     static func path(_ key: String, default def: String) -> String {
         let v = string(key)
         return v.isEmpty ? def : v
@@ -80,12 +84,21 @@ func discoverModels() -> [DiscoveredModel] {
     let mlxServeDir = Prefs.path("mlxServeModelDir", default: NSHomeDirectory() + "/.mlx-serve/models")
     let sushiDir = Prefs.path("sushiModelDir", default: NSHomeDirectory() + "/.sushi/models")
     let modelsDir = Prefs.path("modelsDir", default: NSHomeDirectory() + "/models")
-    if !modelsDir.isEmpty, let en = fm.enumerator(atPath: modelsDir) {
+    // Primary root plus any extra roots (UserDefaults `extraModelsDirs`).
+    // Mirrors the app's refreshModels() and the CLI's list_all_models().
+    var scanRoots: [String] = []
+    if !modelsDir.isEmpty { scanRoots.append(modelsDir) }
+    for extra in Prefs.stringArray("extraModelsDirs") {
+        let e = (extra as NSString).expandingTildeInPath
+        if !e.isEmpty, !scanRoots.contains(e) { scanRoots.append(e) }
+    }
+    for root in scanRoots where !root.isEmpty {
+      if let en = fm.enumerator(atPath: root) {
         var mlxDirs = Set<String>()
         for case let rel as String in en {
             let base = (rel as NSString).lastPathComponent
             if base.hasPrefix(".") { continue }
-            let full = modelsDir + "/" + rel
+            let full = root + "/" + rel
             if base.hasSuffix(".gguf") {
                 // Exclusions must stay in sync with the CLI + Swift ggufEntry.
                 if base.hasPrefix("mmproj-") || base.hasPrefix("mtp-")
@@ -112,6 +125,7 @@ func discoverModels() -> [DiscoveredModel] {
                 }
             }
         }
+      }
     }
 
     // oMLX: models under the oMLX root (org/model nesting, depth <= 2).

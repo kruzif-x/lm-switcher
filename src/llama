@@ -66,6 +66,11 @@
 LLAMA_DIR="${LLAMA_DIR:-$HOME/.local/share/llama-menubar}"
 
 # Absolute path to the llama-server binary (Homebrew location by default).
+# Resolution: LLAMA_SERVER env, then the app's saved llamaServerPath setting,
+# then the Homebrew path. The setting is what the menu bar uses, so reading it here
+# keeps app and CLI loads on the same binary (a stale default cannot load newer
+# GGUF architectures such as lfm3/d1).
+LLAMA_SERVER="${LLAMA_SERVER:-$(defaults read local.llama-menubar llamaServerPath 2>/dev/null || true)}"
 LLAMA_SERVER="${LLAMA_SERVER:-/opt/homebrew/bin/llama-server}"
 
 # Absolute path to the mlx_lm.server entry script (pip --user install).
@@ -226,6 +231,25 @@ mkdir -p "$LOGS_DIR" || { echo "Cannot create logs dir $LOGS_DIR" >&2; exit 1; }
 # setting (same UserDefaults domain — keeps CLI and app scanning the SAME
 # tree, as the settings-sync design intends), then ~/models.
 MODELS_DIR="${LLAMA_MODELS_DIR:-$(defaults read local.llama-menubar modelsDir 2>/dev/null || echo "$HOME/models")}"
+
+# Extra roots scanned in addition to $MODELS_DIR (array in UserDefaults).
+# Lets local-only GGUFs show up while $MODELS_DIR lives on an external
+# volume. Keep in sync with the app's refreshModels() and the MCP's
+# discoverModels().
+EXTRA_MODEL_DIRS=()
+if [[ -z "${LLAMA_EXTRA_MODEL_DIRS:-}" ]]; then
+    while IFS= read -r _line; do
+        _line="${_line#"${_line%%[![:space:]]*}"}"           # ltrim
+        _line="${_line%"${_line##*[![:space:]]}"}"           # rtrim
+        _line="${_line%,}"                                    # trailing comma
+        _line="${_line%"${_line##*[![:space:]]}"}"           # rtrim again
+        [[ -z "$_line" || "$_line" == "(" || "$_line" == ")" ]] && continue
+        _line="$(eval printf '%s' "$_line")"                  # expand ~
+        [[ -d "$_line" ]] && EXTRA_MODEL_DIRS+=("$_line")
+    done < <(defaults read local.llama-menubar extraModelsDirs 2>/dev/null)
+else
+    IFS=':' read -r -a EXTRA_MODEL_DIRS <<< "${LLAMA_EXTRA_MODEL_DIRS}"
+fi
 # Port/ctx defaults: env override, then the app's saved setting (same
 # UserDefaults domain — keeps CLI/MCP loads identical to menu-bar loads;
 # without this a CLI/MCP load silently uses 4096 ctx while the app uses
@@ -319,8 +343,14 @@ _not_symlink() {
 #   - modernbert-embed-*.gguf (embedding model, not for chat)
 
 list_all_models() {
-    # If the models directory doesn't exist, return empty (not an error).
-    [[ -d "$MODELS_DIR" ]] || return 0
+    # Scan roots: the primary models dir plus any configured extra roots.
+    # Missing roots are dropped silently — a stale path must not kill the scan.
+    local -a SEARCH_ROOTS=()
+    local _root
+    for _root in "$MODELS_DIR" ${EXTRA_MODEL_DIRS[@]+"${EXTRA_MODEL_DIRS[@]}"}; do
+        [[ -n "$_root" && -d "$_root" ]] && SEARCH_ROOTS+=("$_root")
+    done
+    [[ ${#SEARCH_ROOTS[@]} -gt 0 ]] || return 0
 
     # GGUF: every .gguf file in the tree.
     while IFS= read -r f; do
@@ -329,7 +359,7 @@ list_all_models() {
             mmproj-*|mtp-*|dflash-*|modernbert-embed-*) continue ;;
         esac
         echo "gguf|$f|$bn"
-    done < <(find "$MODELS_DIR" -type f -name "*.gguf" 2>/dev/null)
+    done < <(find "${SEARCH_ROOTS[@]}" -type f -name "*.gguf" 2>/dev/null)
 
     # MLX: every directory that contains BOTH .safetensors and config.json.
     # We don't recurse into MLX dirs (each is a self-contained model), so
@@ -343,7 +373,7 @@ list_all_models() {
             [[ -f "$d/mtplx_runtime.json" ]] && continue
             echo "mlx|$d|$(basename "$d")"
         fi
-    done < <(find "$MODELS_DIR" -type d 2>/dev/null)
+    done < <(find "${SEARCH_ROOTS[@]}" -type d 2>/dev/null)
 
     # oMLX: models under the oMLX root (org/model nesting, depth <= 2).
     # All entries share ONE server on OMLX_PORT — loading any of them
@@ -881,6 +911,17 @@ load_model() {
         # kwargs, matching the app.
         if [[ "$(pm_bool thinkingEnabled true)" != "true" ]]; then
             args+=("--chat-template-kwargs" '{"enable_thinking":false}')
+        fi
+
+        # Per-model extra args (the app's "Extra args" override — parsed by
+        # parseArgs in the app, split on whitespace here). Without this the
+        # CLI silently dropped flags the app applies for the same model, so a
+        # model that needs e.g. `--jinja` worked from the menu bar and failed
+        # from `llama load`.
+        local _pm_extra; _pm_extra=$(pm extraArgs "")
+        if [[ -n "$_pm_extra" ]]; then
+            read -ra _pm_extra_args <<< "$_pm_extra"
+            args+=("${_pm_extra_args[@]}")
         fi
 
         # Sampling defaults (shared with MLX in the app).

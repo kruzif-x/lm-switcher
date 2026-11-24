@@ -616,6 +616,15 @@ class ServerManager {
         // Recursive scan. We pass `baseDir` (currently unused) for
         // future expansion — e.g. computing relative paths for display.
         scanDirectory(dir, into: &entries, baseDir: dir)
+        // Extra roots: same recursive GGUF/MLX scan, deduplicated below by id.
+        // Lets a local-only model directory coexist with an external root.
+        for extra in settings.extraModelsDirs {
+            let p = (extra as NSString).expandingTildeInPath
+            let u = URL(fileURLWithPath: p).standardizedFileURL
+            if u.path == dir.standardizedFileURL.path { continue }
+            guard FileManager.default.fileExists(atPath: u.path) else { continue }
+            scanDirectory(u, into: &entries, baseDir: u)
+        }
         // oMLX models live under their own root (one server, many models).
         // Skip when the root is empty or identical to modelsDir (the scan
         // above already picked them up as MLX-style dirs).
@@ -3567,6 +3576,8 @@ class ServerManager {
         settings.modelsDir = d.string(forKey: "modelsDir")
             ?? FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent("models").path
+        // Extra scan roots (e.g. local SSD GGUFs while modelsDir is external).
+        settings.extraModelsDirs = d.stringArray(forKey: "extraModelsDirs") ?? []
         // Port: 0 means "not set" in UserDefaults, so apply our default.
         settings.defaultPort = d.integer(forKey: "defaultPort")
         if settings.defaultPort == 0 { settings.defaultPort = 8080 }
@@ -3690,6 +3701,7 @@ class ServerManager {
     func saveSettings() {
         let d = UserDefaults.standard
         d.set(settings.modelsDir, forKey: "modelsDir")
+        d.set(settings.extraModelsDirs, forKey: "extraModelsDirs")
         d.set(settings.defaultPort, forKey: "defaultPort")
         d.set(settings.defaultCtxSize, forKey: "defaultCtxSize")
         d.set(settings.llamaServerPath, forKey: "llamaServerPath")

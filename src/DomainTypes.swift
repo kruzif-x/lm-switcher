@@ -234,6 +234,11 @@ struct AppSettings {
     /// Root directory to scan for models (recursively).
     var modelsDir: String = ""
 
+    /// Extra root directories scanned in addition to `modelsDir`. Lets
+    /// local-only GGUFs stay visible while the primary root lives on an
+    /// external volume (one llama.cpp app, several directories).
+    var extraModelsDirs: [String] = []
+
     /// Default TCP port. Used when a model has no per-model port set.
     var defaultPort: Int = 8080
 
