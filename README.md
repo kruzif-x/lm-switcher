@@ -1,6 +1,6 @@
 # LM Switcher (MacOS Apple Silicon Only)
 
-A macOS menu bar app + CLI + MCP for managing local LLM models (GGUF and Apple MLX/oMLX/MTPLX/DS4/Mlx-Serve/Splash/sushi) — plus an optional **cloud rail, [OrcaRouter](https://www.orcarouter.ai/ref/ref_a1a2c3f77b1a87bde5f8)** (200+ hosted models: DeepSeek, GLM, Kimi, Qwen, Claude, GPT…), when you want hosted models too. Local-first: nothing changes until you enable it.
+A macOS menu bar app + CLI + MCP for managing local LLM models (GGUF and Apple MLX/MLX-VLM/oMLX/MTPLX/DS4/Mlx-Serve/Splash/sushi) — plus an optional **cloud rail, [OrcaRouter](https://www.orcarouter.ai/ref/ref_a1a2c3f77b1a87bde5f8)** (200+ hosted models: DeepSeek, GLM, Kimi, Qwen, Claude, GPT…), when you want hosted models too. Local-first: nothing changes until you enable it.
 
 Made this initially for my wife, so that it would be easy for her to switch models instead of typing on the CLI, 
 then I expanded it with more features for my lazy self. I use Deepseek-v4-flash and GLM 5.2 to assist me to code this
@@ -9,7 +9,7 @@ app. Added the MCP so that my Hermes Agent could load and unload models as and w
 ![LM Switcher icon](assets/AppIcon.png)
 
 > **Beta — v0.9.18b.** This is an early release of LM Switcher. The core model management
-> paths (discover / load / unload — GGUF, MLX, oMLX, MTPLX, DS4, mlx-serve, Splash and sushi backends)
+> paths (discover / load / unload — GGUF, MLX, MLX-VLM, oMLX, MTPLX, DS4, mlx-serve, Splash and sushi backends)
 > are stable, but expect rough edges; see the changelog for what landed so far.
 
 ## Which engine runs your model?
@@ -27,7 +27,10 @@ model?**); source: [`docs/engine-map.html`](docs/engine-map.html) — the SVG ab
 LM Switcher is a native macOS app that lives in your menu bar (next to the clock). It lets you:
 
 - 🔍 **Discover** GGUF and MLX/oMLX/MTPLX/DS4/mlx-serve/Splash/sushi models in a directory of your choice (recursive scan)
-- ▶️ **Load** any model with one click (spawns the right backend: `llama-server` or `mlx_lm.server`)
+- ▶️ **Load** any model with one click (spawns the right backend: `llama-server`, `mlx_lm.server` or `mlx_vlm.server`)
+- 👁 **Vision MLX models** — a pack carrying `processor_config.json` (or a `vision_config` block) is detected as
+  **MLX-VLM** and served by `mlx_vlm.server`; `mlx_lm.server` cannot load vision architectures at all.
+  Verified with Baidu's Unlimited-SVG (image → SVG) at ~450 tokens / 2.8 s on an M2 Max
 - ⏹ **Unload** any model independently — no more "kill the wrong process" surprises
 - 🔄 **Run multiple models simultaneously**, each on its own port (e.g. one chat model on :8080, an embedder on :8081)
 - 🎨 **Auto-pair** `mmproj-*.gguf` projection files with their vision-capable base models (with fallback matching for QAT/generic naming)
@@ -37,7 +40,7 @@ LM Switcher is a native macOS app that lives in your menu bar (next to the clock
 - 🤖 **Gemma 4 ready** — auto-applies `--reasoning off --reasoning-format none` so OpenAI-compatible clients (opencode, pi, OpenClaw) don't break on `reasoning_content` (per-model overridable — Muse Glimmer needs it OFF)
 - ⚙️ **Tune per-model port, context size, and extra args** via a settings window
 - 🔌 **Sync** with externally-launched servers (started by the companion CLI or by hand)
-- 📁 **Show up in Launchpad, Spotlight, and `~/Applications/`** like a real Mac app
+- 📁 **Show up in Launchpad, Spotlight, and `/Applications/`** like a real Mac app
 - ☁️ **Optional cloud rail** — flip on **OrcaRouter** in Settings → OrcaRouter for 200+ hosted models (sign-in keeps the key in the Keychain; local scanning, launching and the MCP surface are untouched)
 
 A companion shell command `llama` provides the same functionality from your terminal, and the two tools share state automatically.
@@ -67,6 +70,7 @@ that opens the page in your default browser, plus the CORS caveat explained belo
 | oMLX | — (no landing page) | ✅ (`*`) |
 | DS4 (DwarfStar) | — | ✅ (launchers pass `--cors`) |
 | MLX (`mlx_lm.server`) | — | not tested |
+| MLX-VLM (`mlx_vlm.server`) | — (OpenAI-compatible API only) | not tested |
 
 **Example — Qwen3.8-27B via Splash (dense 27B, DFlash2 speculative decoding, ~70 t/s on M2 Max):**
 
@@ -220,6 +224,49 @@ llama-server -m model.gguf --mmproj mmproj.gguf --chat-template gemma4_chat_temp
 # → uses custom template (correct for agentic harnesses)
 ```
 
+### Vision MLX models (MLX-VLM backend)
+
+`mlx_lm.server` cannot load a vision-language checkpoint — no vision tower, no projector, no image
+token handling — so it refuses the model outright. LM Switcher therefore classifies MLX packs that
+carry `processor_config.json` (or a `vision_config` block in `config.json`) as the **MLX-VLM** backend
+and launches them with `mlx_vlm.server` instead. The badge in the menu row reads `MLX-VLM` (eye icon).
+
+Setup:
+
+```bash
+# in any Python 3.12 venv of your choice
+pip install "mlx-vlm>=0.8.2"      # 0.8.1's HTTP server is broken — see note below
+```
+
+Then either set **Settings → Local → Backends → mlx_vlm.server** to
+`<venv>/bin/mlx_vlm.server`, or export `MLX_VLM_SERVER` before launching the app/CLI. Resolution order
+is: saved setting → `MLX_VLM_SERVER` → `which mlx_vlm.server` → `~/Library/Python/*/bin` → any
+`~/Projects/*/.venv[-mlx]/bin`. When nothing resolves, the load fails with the app's install hint:
+`pip install mlx-vlm — e.g. uv pip install --python <venv>/bin/python mlx-vlm, then point Settings →
+Local → Backends at <venv>/bin/mlx_vlm.server`.
+
+Launch is `mlx_vlm.server --model <dir> --trust-remote-code [--max-kv-size N]` plus the usual
+loopback host/port. It has **no sampler flags** (no `--temp/--top-p/--top-k/--seed`), so sampling is set
+per request; the app deliberately omits them rather than aborting the launch.
+
+```bash
+curl -s http://127.0.0.1:8093/v1/chat/completions -H 'Content-Type: application/json' -d '{
+  "model": "Unlimited-SVG-8bit",
+  "messages": [{"role":"user","content":[
+     {"type":"text","text":"SVG:"},
+     {"type":"image_url","image_url":{"url":"data:image/png;base64,<PNG>"}}]}],
+  "max_tokens": 2048, "temperature": 0}' | jq -r '.choices[0].message.content' | head -20
+```
+
+> **Pin `mlx-vlm>=0.8.2`.** On 0.8.1 the HTTP server answers every request with
+> `500 There is no Stream(gpu, 2) in current thread` (the model loads on the startup thread, generation
+> runs on a worker thread, and MLX streams are thread-local). 0.8.2 fixes it. Direct
+> `mlx_vlm.generate` scripts on 0.8.1 are unaffected.
+
+Per-model ports work the same as every other backend: Settings → Per-Model → Override → Port, or
+`defaults write local.llama-menubar "model.<md5-12-of-path>.port" -int 8093` with
+`...overrideEnabled -bool true`.
+
 ## Gemma 4 Loading Details
 
 For a deep dive into how `llama-server` loads Gemma 4 12B and Gemma 4
@@ -251,13 +298,13 @@ Highlights:
 ### 1. Build & install
 
 ```bash
-cd ~/Projects/LLM-Switcher
+cd ~/Projects/lm-switcher
 ./scripts/install.sh
 ```
 
 This will:
 1. Compile `LlamaMenubarApp.swift` to a binary
-2. Wrap it in `~/Applications/LM Switcher.app`
+2. Wrap it in `/Applications/LM Switcher.app` (admin-group writable, so no sudo; `APP_DIR=~/Applications ./scripts/install.sh` for a user-scoped build)
 3. Compile the `lm-switcher-mcp` agent-access server to `~/bin` (a build
    failure here only warns — it never blocks the app install)
 4. Install the `llama` CLI to `~/bin/llama`
@@ -322,7 +369,7 @@ Open Settings from the menu bar dropdown (⚙ Settings…).
 **Local tab** (card-based):
 - **Models** — models directory, default port, context size, idle-unload
   timer, extra args
-- **Backends** — `llama-server` / `mlx_lm.server` paths, chat template override
+- **Backends** — `llama-server` / `mlx_lm.server` / `mlx_vlm.server` paths, chat template override
 - **Inference** — flash attention, thinking mode, reasoning suppression, MTP,
   DFlash, mlock, no-mmap
 - **Agent access (MCP)** — allow agent control, allow swap for agent loads,
@@ -347,6 +394,7 @@ LLAMA_CTX_SIZE=4096          # default context size
 LLAMA_EXTRA_ARGS=""          # extra args for llama-server
 LLAMA_SERVER=/opt/homebrew/bin/llama-server
 MLX_SERVER=~/Library/Python/3.14/bin/mlx_lm.server
+MLX_VLM_SERVER=~/Projects/svg-bench/.venv-mlx/bin/mlx_vlm.server   # vision MLX packs
 LLAMA_CHAT_TEMPLATE=""       # optional chat template override
 ```
 
@@ -501,9 +549,19 @@ Because that's the lightest-weight way to keep a tool always available on macOS 
 
 ## Version
 
-Current: **v0.9.18b** — beta. MLX-VLM backend (mlx_vlm.server for vision MLX packs — processor_config.json/vision_config auto-detected; mlx_lm.server cannot load VLMs), Strata backend (Niko1221/Strata — its own Metal engine for Qwen3.8-Flash-Next GGUF packs; one server per run config, model-level load/unload via /v1/load and /v1/unload), OrcaRouter optional cloud provider (dedicated Settings tab, API key in the macOS Keychain, live "Test connection"), sushi backend (beamivalice/sushi, the mlx-serve fork with EXL3/affine packs — one shared server, models load on demand), Splash backend (paperniuk/splash M1/M2 fork), menu bar + Per-Model redesign, MCP agent access, idle auto-unload, nine engines (llama.cpp, MLX, oMLX, MTPLX, DS4, mlx-serve, Splash, sushi, Strata), an in-app engine-selection map, and per-model oMLX residency (loading one oMLX model no longer paints its siblings as loaded). (Matches `CFBundleShortVersionString` in `scripts/install.sh`.)
+Current: **v0.9.18b** — beta.
 
-See `CHANGELOG.md` for full version history.
+- **New backend: MLX-VLM** (`mlx_vlm.server`) for vision MLX packs — auto-detected from
+  `processor_config.json` / `vision_config`; own settings field, CLI and MCP parity. `mlx_lm.server`
+  cannot load these models at all.
+- **Installs system-wide** into `/Applications/LM Switcher.app` (was `~/Applications`; `APP_DIR=` still
+  overrides). The LaunchAgent follows the same path — after moving a bundle, update
+  `ProgramArguments` and reload the job.
+- **Fixed:** mlx-vlm 0.8.1's HTTP server (`no Stream(gpu, 2)` on every request) — pin `>=0.8.2`.
+- **Docs:** clarified that a rebuilt bundle is not a running app — compare the process start time with
+  the binary's mtime, and note that `kickstart -k` unloads CLI-loaded models (their pidfiles are cleared).
+
+Previous: v0.9.17b — Strata backend, multi-root model scan (`extraModelsDirs`).
 
 ## License
 
