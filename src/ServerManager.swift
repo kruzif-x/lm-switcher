@@ -838,11 +838,22 @@ class ServerManager {
         let hasSafetensors = contents.contains { $0.pathExtension.lowercased() == "safetensors" }
         let hasConfig = contents.contains { $0.lastPathComponent.lowercased() == "config.json" }
         if hasSafetensors && hasConfig {
+            // A vision pack carries a `processor_config.json` (image
+            // preprocessing) or a `vision_config` block in config.json;
+            // plain text MLX models carry neither. VLMs must launch in
+            // mlx_vlm.server — mlx_lm.server rejects the architecture
+            // (no vision tower / projector / image tokens).
+            let hasProcessor = names.contains("processor_config.json")
+            var hasVisionConfig = false
+            if let data = try? Data(contentsOf: dir.appendingPathComponent("config.json")),
+               let text = String(data: data, encoding: .utf8) {
+                hasVisionConfig = text.contains("\"vision_config\"")
+            }
             return ModelEntry(
                 id: dir.path,
                 name: dir.lastPathComponent,
                 path: dir,
-                backend: .mlx
+                backend: (hasProcessor || hasVisionConfig) ? .mlxvlm : .mlx
             )
         }
         return nil
@@ -2036,6 +2047,17 @@ class ServerManager {
             if settings.noMmap {
                 args += ["--no-mmap"]
             }
+        case .mlxvlm:
+            // MLX VLM: served by mlx_vlm.server. Its CLI takes --model,
+            // --host/--port, --max-kv-size and --trust-remote-code but NO
+            // sampler flags (--temp/--top-p/--top-k/--seed do not exist),
+            // so passing them would abort the launch. Sampling for VLMs is
+            // decided by the caller per request.
+            executable = resolvedMlxVlmServerPath()
+            args += ["--model", model.path.path, "--trust-remote-code"]
+            if settings.mlxMaxKvSize > 0 {
+                args += ["--max-kv-size", "\(settings.mlxMaxKvSize)"]
+            }
         case .mlx:
             // MLX: invoke mlx_lm.server with --model <dir>.
             executable = settings.mlxServerPath
@@ -2273,6 +2295,7 @@ class ServerManager {
             switch model.backend {
             case .gguf: installHint = "brew install llama.cpp"
             case .mlx: installHint = "pip install mlx-lm"
+            case .mlxvlm: installHint = "pip install mlx-vlm — e.g. uv pip install --python <venv>/bin/python mlx-vlm, then point Settings → Local → Backends at <venv>/bin/mlx_vlm.server"
             case .omlx: installHint = "brew install jundot/omlx/omlx — or install the oMLX wheel (see the oMLX docs)"
             case .mtplx: installHint = "pip install mtplx — install in ~/AI/envs/omlx-env with: source ~/AI/envs/omlx-env/bin/activate && pip install mtplx"
             case .ds4: installHint = "build the DwarfStar engine: git clone -b qwen3.8-flash-next https://github.com/ivanfioravanti/ds4-metal && make -j8 (ds4-server lands at the repo root)"
@@ -2714,6 +2737,59 @@ class ServerManager {
             }
         }
         return bindResult == 0
+    }
+
+    /// Resolve the `mlx_vlm.server` executable for vision models. Order:
+    /// saved setting → MLX_VLM_SERVER env → `which` → Python user-install
+    /// bins (numeric version order) → common project venvs. Empty result
+    /// surfaces the app's actionable install hint instead of a silent
+    /// "file not found".
+    func resolvedMlxVlmServerPath() -> String {
+        if !settings.mlxVlmServerPath.isEmpty {
+            return (settings.mlxVlmServerPath as NSString).expandingTildeInPath
+        }
+        let env = ProcessInfo.processInfo.environment["MLX_VLM_SERVER"] ?? ""
+        if !env.isEmpty { return (env as NSString).expandingTildeInPath }
+        if let p = Self.whichExecutable("mlx_vlm.server") { return p }
+        let home = NSHomeDirectory()
+        let pyBase = home + "/Library/Python"
+        if let dirs = try? FileManager.default.contentsOfDirectory(atPath: pyBase) {
+            let ordered = dirs.filter { $0 != "." && $0 != ".." }
+                              .sorted { $0.compare($1, options: .numeric) == .orderedDescending }
+            for d in ordered {
+                let p = "\(pyBase)/\(d)/bin/mlx_vlm.server"
+                if FileManager.default.isExecutableFile(atPath: p) { return p }
+            }
+        }
+        // Project venvs (the common place a portable mlx-vlm install lands).
+        let projects = home + "/Projects"
+        if let dirs = try? FileManager.default.contentsOfDirectory(atPath: projects) {
+            for d in dirs.sorted() where !d.hasPrefix(".") {
+                for venv in ["/.venv-mlx/bin/mlx_vlm.server", "/.venv/bin/mlx_vlm.server"] {
+                    let p = projects + "/" + d + venv
+                    if FileManager.default.isExecutableFile(atPath: p) { return p }
+                }
+            }
+        }
+        return ""
+    }
+
+    /// `which <name>` via /usr/bin/env, returning nil when not on PATH.
+    static func whichExecutable(_ name: String) -> String? {
+        let which = Process()
+        which.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        which.arguments = ["which", name]
+        let pipe = Pipe()
+        which.standardOutput = pipe
+        which.standardError = FileHandle.nullDevice
+        guard (try? which.run()) != nil else { return nil }
+        which.waitUntilExit()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        guard let out = String(data: data, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !out.isEmpty,
+              FileManager.default.isExecutableFile(atPath: out) else { return nil }
+        return out
     }
 
     /// Discover the `mlx_lm.server` executable path instead of hardcoding a
@@ -3340,6 +3416,7 @@ class ServerManager {
             // otherwise externally/CLI-launched mtplx servers stay
             // invisible to the 3s sync and can never be adopted.
             guard s.contains("llama-server") || s.contains("mlx_lm.server")
+                || s.contains("mlx_vlm.server")
                 || s.contains("omlx serve") || s.contains("omlx-server")
                 || s.contains("mtplx.server") || s.contains("mtplx serve")
                 || s.contains("ds4-server")
@@ -3590,6 +3667,7 @@ class ServerManager {
             ?? "/opt/homebrew/bin/llama-server"
         settings.mlxServerPath = d.string(forKey: "mlxServerPath")
             ?? Self.discoverMLXServerPath()
+        settings.mlxVlmServerPath = d.string(forKey: "mlxVlmServerPath") ?? ""
         // oMLX: binary auto-resolved at launch; dir defaults to ~/AI/models/omlx;
         // port 8000 is the oMLX convention.
         settings.omlxServerPath = d.string(forKey: "omlxServerPath") ?? ""
@@ -3706,6 +3784,7 @@ class ServerManager {
         d.set(settings.defaultCtxSize, forKey: "defaultCtxSize")
         d.set(settings.llamaServerPath, forKey: "llamaServerPath")
         d.set(settings.mlxServerPath, forKey: "mlxServerPath")
+        d.set(settings.mlxVlmServerPath, forKey: "mlxVlmServerPath")
         d.set(settings.omlxServerPath, forKey: "omlxServerPath")
         d.set(settings.omlxModelDir, forKey: "omlxModelDir")
         d.set(settings.omlxPort, forKey: "omlxPort")

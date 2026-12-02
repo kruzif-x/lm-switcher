@@ -83,7 +83,20 @@ MLX_SERVER="${MLX_SERVER:-$(defaults read local.llama-menubar mlxServerPath 2>/d
 if [[ ! -x "$MLX_SERVER" ]]; then
     MLX_SERVER=$(ls -d "$HOME"/Library/Python/*/bin/mlx_lm.server 2>/dev/null | sort -V | tail -1)
 fi
+MLX_SERVER="$(echo "$MLX_SERVER" | tr -d '\n')"
 MLX_SERVER="${MLX_SERVER:-$HOME/Library/Python/3.14/bin/mlx_lm.server}"
+
+# Absolute path to the mlx_vlm.server entry script (vision models).
+# Resolution: MLX_VLM_SERVER env, then the app's saved mlxVlmServerPath
+# setting, then `which`, then the newest python by VERSION sort.
+MLX_VLM_SERVER="${MLX_VLM_SERVER:-$(defaults read local.llama-menubar mlxVlmServerPath 2>/dev/null)}"
+if [[ ! -x "$MLX_VLM_SERVER" ]]; then
+    MLX_VLM_SERVER=$(command -v mlx_vlm.server 2>/dev/null || true)
+fi
+if [[ ! -x "$MLX_VLM_SERVER" ]]; then
+    MLX_VLM_SERVER=$(ls -d "$HOME"/Library/Python/*/bin/mlx_vlm.server 2>/dev/null | sort -V | tail -1)
+fi
+MLX_VLM_SERVER="$(echo "$MLX_VLM_SERVER" | tr -d '\n')"
 
 # oMLX (jundot/omlx) — one server serves every model under OMLX_MODEL_DIR
 # on a single OMLX_PORT (oMLX convention: 8000). Binary resolution:
@@ -371,7 +384,13 @@ list_all_models() {
         if [[ -f "$d/config.json" ]] && ls "$d"/*.safetensors >/dev/null 2>&1; then
             # Skip MTPLX models (have mtplx_runtime.json)
             [[ -f "$d/mtplx_runtime.json" ]] && continue
-            echo "mlx|$d|$(basename "$d")"
+            # Vision packs (processor_config.json / vision_config) must load
+            # in mlx_vlm.server — mlx_lm.server rejects the architecture.
+            if [[ -f "$d/processor_config.json" ]] || grep -q '"vision_config"' "$d/config.json" 2>/dev/null; then
+                echo "mlxvlm|$d|$(basename "$d")"
+            else
+                echo "mlx|$d|$(basename "$d")"
+            fi
         fi
     done < <(find "${SEARCH_ROOTS[@]}" -type d 2>/dev/null)
 
@@ -1002,6 +1021,17 @@ load_model() {
                 fi
             fi
         fi
+    elif [[ "$type" == "mlxvlm" ]]; then
+        # MLX VLM: mlx_vlm.server. Its CLI has NO sampler flags
+        # (--temp/--top-p/--top-k/--seed), so none are passed — the launch
+        # aborts on unknown arguments. --trust-remote-code is required by
+        # ports that ship custom modelling code (e.g. Unlimited-SVG).
+        executable="$MLX_VLM_SERVER"
+        args=("--model" "$path" "--host" "127.0.0.1" "--port" "$port" "--trust-remote-code")
+        local _vlm_cap; _vlm_cap=$(defaults read local.llama-menubar mlxMaxKvSize 2>/dev/null || echo 0)
+        if [[ "$_vlm_cap" =~ ^[0-9]+$ ]] && (( _vlm_cap > 0 )); then
+            args+=("--max-kv-size" "$_vlm_cap")
+        fi
     elif [[ "$type" == "mlx" ]]; then
         # MLX: invoke mlx_lm.server. No mmproj, no explicit ctx (mlx uses
         # the model's own config). The MCP swap-guard estimate assumes
@@ -1261,7 +1291,7 @@ load_model() {
 # never redirect a kill. 2026-09-15 audit.
 _is_engine_cmd() {
     local cmd="$1"
-    [[ "$cmd" == *llama-server* || "$cmd" == *mlx_lm.server* || "$cmd" == *omlx* \
+    [[ "$cmd" == *llama-server* || "$cmd" == *mlx_lm.server* || "$cmd" == *mlx_vlm.server* || "$cmd" == *omlx* \
        || "$cmd" == *mtplx* || "$cmd" == *ds4-server* || "$cmd" == *mlx-serve* \
        || "$cmd" == *Splash-M1* || "$cmd" == *sushi* ]]
 }

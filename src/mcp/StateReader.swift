@@ -118,8 +118,13 @@ func discoverModels() -> [DiscoveredModel] {
                    files.contains(where: { $0.hasSuffix(".safetensors") }) {
                     // Skip MTPLX models (have mtplx_runtime.json) — they get .mtplx backend below.
                     if !files.contains(where: { $0.lowercased() == "mtplx_runtime.json" }) {
+                        // Vision packs load in mlx_vlm.server, not mlx_lm.server:
+                        // they carry processor_config.json or a vision_config block.
+                        let hasProcessor = files.contains { $0.lowercased() == "processor_config.json" }
+                        let cfgText = (try? String(contentsOfFile: dir + "/config.json", encoding: .utf8)) ?? ""
+                        let isVLM = hasProcessor || cfgText.contains("\"vision_config\"")
                         mlxDirs.insert(dir)
-                        out.append(DiscoveredModel(backend: "MLX", path: dir,
+                        out.append(DiscoveredModel(backend: isVLM ? "MLX-VLM" : "MLX", path: dir,
                                                    name: (dir as NSString).lastPathComponent))
                     }
                 }
@@ -394,6 +399,7 @@ func readRunning(models: [DiscoveredModel]) -> [RunningModel] {
         for line in psOut.split(separator: "\n") {
             let text = String(line).trimmingCharacters(in: .whitespaces)
             guard text.contains("llama-server") || text.contains("mlx_lm")
+                || text.contains("mlx_vlm")
                 || text.contains("omlx serve") || text.contains("omlx-server")
                 || text.contains("mtplx.server") || text.contains("mtplx serve")
                 || text.contains("ds4-server")

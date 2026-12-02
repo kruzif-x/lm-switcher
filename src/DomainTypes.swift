@@ -82,6 +82,12 @@ enum ModelBackend: String, CaseIterable, Identifiable {
     /// Apple MLX format. A directory containing `*.safetensors` and
     /// `config.json`. Served by `mlx_lm.server`.
     case mlx = "MLX"
+    /// Vision-capable Apple MLX model (mlx-vlm). Same on-disk shape as
+    /// `.mlx` plus a `processor_config.json` (image preprocessing) or a
+    /// `vision_config` block in `config.json`. Served by `mlx_vlm.server`
+    /// — `mlx_lm.server` cannot load VLM architectures such as
+    /// `deepseekocr` (it has no vision tower, projector or image tokens).
+    case mlxvlm = "MLX-VLM"
     /// oMLX server (jundot/omlx). One `omlx serve --model-dir` process
     /// serves every model under the oMLX model directory on a single
     /// port (default 8000). MTP/VLM settings live in oMLX's own
@@ -138,6 +144,7 @@ enum ModelBackend: String, CaseIterable, Identifiable {
         switch self {
         case .gguf: return "doc.text"
         case .mlx: return "cpu"
+        case .mlxvlm: return "eye"
         case .omlx: return "server.rack"
         case .mtplx: return "forward"
         case .ds4: return "star"
@@ -251,6 +258,11 @@ struct AppSettings {
 
     /// Absolute path to the `mlx_lm.server` entry point script.
     var mlxServerPath: String = ""
+
+    /// Absolute path to the `mlx_vlm.server` entry point script (vision
+    /// models: image/video input). Empty = auto-resolve (`which`, then the
+    /// Python user-install bins, then common venv locations).
+    var mlxVlmServerPath: String = ""
 
     /// Absolute path to the `omlx` binary (oMLX server). Empty = auto-resolve
     /// (default: `/opt/homebrew/bin/omlx`, else `/usr/local/bin/omlx`,

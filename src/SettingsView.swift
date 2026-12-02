@@ -165,6 +165,7 @@ struct SettingsView: View {
     @State private var defaultCtxSize: String
     @State private var llamaServerPath: String
     @State private var mlxServerPath: String
+    @State private var mlxVlmServerPath: String
     @State private var omlxServerPath: String
     @State private var omlxModelDir: String
     @State private var omlxPortStr: String
@@ -238,6 +239,7 @@ struct SettingsView: View {
         _defaultCtxSize = State(initialValue: manager.formatCtxDisplay(manager.settings.defaultCtxSize))
         _llamaServerPath  = State(initialValue: manager.settings.llamaServerPath)
         _mlxServerPath    = State(initialValue: manager.settings.mlxServerPath)
+        _mlxVlmServerPath = State(initialValue: manager.settings.mlxVlmServerPath)
         _omlxServerPath   = State(initialValue: manager.settings.omlxServerPath)
         _omlxModelDir     = State(initialValue: manager.settings.omlxModelDir)
         _omlxPortStr      = State(initialValue: "\(manager.settings.omlxPort)")
@@ -453,6 +455,7 @@ struct SettingsView: View {
         defaultCtxSize  = manager.formatCtxDisplay(d.defaultCtxSize)
         llamaServerPath = d.llamaServerPath
         mlxServerPath   = d.mlxServerPath
+        mlxVlmServerPath = d.mlxVlmServerPath
         omlxServerPath  = d.omlxServerPath
         omlxModelDir    = d.omlxModelDir
         omlxPortStr     = "\(d.omlxPort)"
@@ -520,6 +523,7 @@ struct SettingsView: View {
         defaultCtxSize  = manager.formatCtxDisplay(s.defaultCtxSize)
         llamaServerPath = s.llamaServerPath
         mlxServerPath   = s.mlxServerPath
+        mlxVlmServerPath = s.mlxVlmServerPath
         omlxServerPath  = s.omlxServerPath
         omlxModelDir    = s.omlxModelDir
         omlxPortStr     = "\(s.omlxPort)"
@@ -682,6 +686,17 @@ struct SettingsView: View {
             ) { url in
                 mlxServerPath = url.path
                 manager.settings.mlxServerPath = url.path
+            }
+            Divider().padding(.leading, 14)
+            pathRow(
+                label: "mlx_vlm.server",
+                hint: "Binary for vision MLX models (image input). Auto-detected packs show the MLX-VLM badge.",
+                text: $mlxVlmServerPath,
+                isDir: false,
+                checkExecutable: true
+            ) { url in
+                mlxVlmServerPath = url.path
+                manager.settings.mlxVlmServerPath = url.path
             }
             Divider().padding(.leading, 14)
             pathRow(
@@ -2342,7 +2357,7 @@ struct SettingsView: View {
                     }
                     Text("LM Switcher")
                         .font(.title2).fontWeight(.medium)
-                    Text("Version 0.9.17b (beta)")
+                    Text("Version 0.9.18b (beta)")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 .padding(.top, 24)

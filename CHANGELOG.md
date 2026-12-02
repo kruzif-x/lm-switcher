@@ -5,6 +5,26 @@ All notable changes to LM Switcher are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.18b] - 2026-12-02
+
+### Added
+- **MLX-VLM backend** (mlx-vlm). Vision MLX packs — directories carrying `processor_config.json`
+  or a `vision_config` in `config.json` — are now auto-detected as `MLX-VLM` and launched with
+  `mlx_vlm.server` instead of `mlx_lm.server`, which cannot load vision architectures
+  (`deepseekocr`, VLMs generally: no vision tower, projector or image tokens). Discovery parity
+  across the app (`mlxEntry`), the `llama` CLI and MCP `StateReader`; sampling flags are
+  deliberately not passed (mlx_vlm.server has no `--temp/--top-p/--top-k/--seed`) and
+  `--trust-remote-code` is, since ports ship custom modelling code.
+- New Settings → Local → Backends field: `mlx_vlm.server` path (`mlxVlmServerPath`), with
+  auto-resolution via `MLX_VLM_SERVER`, `which`, Python user-install bins, then project venvs.
+
+### Fixed
+- **mlx-vlm 0.8.1 cannot serve requests at all** — every generation returned HTTP 500
+  `There is no Stream(gpu, 2) in current thread` because the server loaded the model on the
+  startup thread and ran generation on a worker thread (MLX streams are thread-local). 0.8.2
+  fixes it; pin `mlx-vlm>=0.8.2` for any server use. Verified end-to-end: image → SVG in 2.8 s,
+  451 tokens, loopback :8080.
+
 ## [0.9.17b] - 2026-10-22
 
 ### Added

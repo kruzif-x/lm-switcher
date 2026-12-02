@@ -316,6 +316,24 @@ enum McpTools {
                 let hb = "/opt/homebrew/bin/sushi"
                 path = FileManager.default.isExecutableFile(atPath: hb) ? hb : home + "/.local/bin/sushi"
             }
+        } else if m.backend == "MLX-VLM" {
+            // Vision MLX: mlx_vlm.server, not mlx_lm.server.
+            let p = Prefs.string("mlxVlmServerPath")
+            if !p.isEmpty {
+                path = p
+            } else {
+                let pyBase = home + "/Library/Python"
+                var found = ""
+                if let dirs = try? FileManager.default.contentsOfDirectory(atPath: pyBase) {
+                    let ordered = dirs.filter { $0 != "." && $0 != ".." }
+                                      .sorted { $0.compare($1, options: .numeric) == .orderedDescending }
+                    for d in ordered {
+                        let cand = "\(pyBase)/\(d)/bin/mlx_vlm.server"
+                        if FileManager.default.isExecutableFile(atPath: cand) { found = cand; break }
+                    }
+                }
+                path = found
+            }
         } else {
             let p = Prefs.string("mlxServerPath")
             if p.isEmpty {
