@@ -13,7 +13,7 @@
 #  WHAT IT DOES
 #  -------------
 #  1. Compiles `LlamaMenubarApp.swift` with `swiftc` to a single binary.
-#  2. Wraps the binary in an `.app` bundle at `~/Applications/`, copying
+#  2. Wraps the binary in an `.app` bundle at `/Applications/`, copying
 #     the compiled icon and writing a proper Info.plist.
 #  3. Ad-hoc codesigns the bundle so Launchpad/Spotlight recognize it.
 #  4. Calls `lsregister` to refresh Launch Services.
@@ -24,7 +24,7 @@
 #
 #  USAGE
 #  -----
-#  Default install (everything in ~/bin and ~/Applications/):
+#  Default install (everything in ~/bin and /Applications/):
 #      ./install.sh
 #
 #  Custom bin dir:
@@ -106,11 +106,12 @@ CLI_SCRIPT="$BIN_DIR/llama"
 PLIST_DIR="$HOME/Library/LaunchAgents"
 PLIST_FILE="$PLIST_DIR/local.llama-menubar.plist"
 
-# App bundle location. We put it in `~/Applications/` (user-scoped) rather
-# than `/Applications/` (system-scoped) so we don't need sudo. macOS
+# App bundle location. Installed system-wide in `/Applications/` (the admin
+# group owns it, so no sudo is needed for an admin user). Override with
+# APP_DIR=... if a user-scoped install is wanted. macOS
 # treats both as equivalent for most purposes (Launchpad, Spotlight,
 # `open` command).
-APP_DIR="$HOME/Applications"
+APP_DIR="${APP_DIR:-/Applications}"
 APP_BUNDLE="$APP_DIR/LM Switcher.app"
 
 # Ensure the directories we need exist.

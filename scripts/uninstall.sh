@@ -14,7 +14,7 @@
 #     were launched by us (identified by their PID files).
 #  2. Stops the menu bar app process.
 #  3. Unloads and removes the LaunchAgent.
-#  4. Removes the `.app` bundle from `~/Applications/`.
+#  4. Removes the `.app` bundle from `/Applications/` (legacy `~/Applications/` too).
 #  5. Removes the legacy `.app` bundle from `~/bin/` (older installs).
 #  6. Removes the compiled binary, `lm-switcher-mcp` agent-access
 #     server, CLI script, Swift source, install scripts, and icon
@@ -26,7 +26,7 @@
 #  -------------------
 #  - It does NOT remove the `~/bin/` directory itself (in case you have
 #    other tools there).
-#  - It does NOT remove the `~/Applications/` directory.
+#  - It does NOT remove the `/Applications/` directory.
 #  - It does NOT remove your models (`~/models/`) or your gguf cache.
 #  - It does NOT deregister `lm-switcher-mcp` from any MCP client
 #    (Hermes, opencode, etc.) — those keep their own config outside
@@ -56,7 +56,7 @@ umask 077
 BIN_DIR="${1:-$HOME/bin}"
 
 # App bundle location (the new, recommended one).
-APP_DIR="$HOME/Applications"
+APP_DIR="${APP_DIR:-/Applications}"
 APP_BUNDLE="$APP_DIR/LM Switcher.app"
 
 # Legacy location (older versions of the installer put it here).
